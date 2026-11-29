@@ -18,14 +18,16 @@ pnpm tauri dev                              # 开发模式
 pnpm exec tauri build --debug --no-bundle   # 编一个不带安装包的版本
 pnpm check                                  # 类型检查 + 单元测试
 scripts/macos-smoke.sh                      # macOS 上的冒烟测试（要先编出上面那个版本）
-scripts/windows-smoke.sh                    # Windows 上的冒烟测试，在 Git Bash 里跑（同样要先编）
+scripts\windows-smoke.cmd                   # Windows 上的冒烟测试，PowerShell 或 cmd 里跑（同样要先编）
 node scripts/gen-skin-images.mjs            # 重新生成皮肤用的异形图
 ```
 
 构建命令里的 `exec` 不能省：`package.json` 里有个叫 `tauri` 的脚本（内容是 `tauri dev`），
 写成 `pnpm tauri build` 会先匹配到它，结果是跑进了开发模式，而且不报错。
 
-Windows 的冒烟测试用的两个工具（`scripts/windows-tool.cs`、`scripts/windows-backdrop.cs`）用系统自带的 .NET Framework 编译，不用另装 SDK。
+Windows 的冒烟测试在 PowerShell 或 cmd 里用 `scripts\windows-smoke.cmd` 启动。它做的事是找到 Git for Windows 自带的 bash，
+用它去执行 `scripts/windows-smoke.sh`（脚本依赖 bash 和它带来的工具，PowerShell 跑不了）；在 Git Bash 里可以直接跑后者。
+测试用的两个工具（`scripts/windows-tool.cs`、`scripts/windows-backdrop.cs`）用系统自带的 .NET Framework 编译，不用另装 SDK。
 不开 Windows 也能先检查它们能不能编译：`scripts/win-check/check.sh`。它需要 .NET SDK，按 C# 5 和 .NET Framework 4.8 编，
 和 Windows 上系统自带的 `csc` 是同一套限制，所以这里能过，那边基本也能过。
 
@@ -141,7 +143,8 @@ scripts/
   macos-smoke.sh        macOS 上的冒烟测试
   macos-tool.swift      测试用的工具：模拟按键、读窗口状态、合成点击、截屏
   macos-backdrop.swift  测试用的棋盘格窗口
-  windows-smoke.sh      Windows 上的冒烟测试，在 Git Bash 里跑
+  windows-smoke.sh      Windows 上的冒烟测试，用 bash 跑（在 Git Bash 里）
+  windows-smoke.cmd     从 PowerShell 或 cmd 启动上面这个脚本：找 Git 自带的 bash 来执行它
   windows-tool.cs       和 macos-tool.swift 对应的工具，另外负责启动、结束进程
   windows-backdrop.cs   和 macos-backdrop.swift 对应的棋盘格窗口
   win-check/            不开 Windows 时，检查上面两个 .cs 能不能编译
@@ -172,7 +175,14 @@ verification/           最近一次冒烟测试的截图和输出
 
 运行测试会移动鼠标、模拟键盘，期间不要操作。它会临时改配置文件里的皮肤，结束时恢复原样。
 
-Windows 上的 `scripts/windows-smoke.sh` 流程和检查项都一样，只有输入法的两项改成只记录、不判定。
+Windows 上的 `scripts/windows-smoke.sh` 流程和检查项都一样，只有输入法的两项改成只记录、不判定。从 PowerShell 启动，
+顺便把输出存成文件：
+
+```powershell
+[Console]::OutputEncoding = [Text.Encoding]::UTF8    # 输出是 UTF-8，不设的话存下来的中文会乱码
+.\scripts\windows-smoke.cmd 2>&1 | Tee-Object win-smoke.txt
+```
+
 **它还没有在 Windows 上运行过。** 目前的状态是：两个工具在 Mac 上编译通过；脚本本身用一套假的工具在 Mac 上完整跑通过
 （控制流、输出的解析、坐标换算、清理都走了一遍），但 Windows 上的实际行为要等第一次运行才知道。
 

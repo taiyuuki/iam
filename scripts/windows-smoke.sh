@@ -3,9 +3,10 @@
 # 流程和检查项都和 scripts/macos-smoke.sh 一样，只有“输入法”相关的两处不同（第 1、6 节）：
 # Windows 上 iAm 现在不切输入法，那两处只记录、不判定。
 #
-# 用法：pnpm exec tauri build --debug --no-bundle && scripts/windows-smoke.sh
+# 用法：先 pnpm exec tauri build --debug --no-bundle，再在 Git Bash 里跑 scripts/windows-smoke.sh。
+# 在 PowerShell 或 cmd 里用 scripts\windows-smoke.cmd 启动，它会找到 Git 自带的 bash 来执行这个脚本。
 #
-# 要在 Git Bash 里跑。运行时会启动面板应用和一个棋盘格窗口（摆在面板正后方，用来确认点击有没有穿透），
+# 这个脚本要用 bash 跑（PowerShell 跑不了它）。运行时会启动面板应用和一个棋盘格窗口（摆在面板正后方，用来确认点击有没有穿透），
 # 并且会移动鼠标、模拟键盘。期间不要动鼠标键盘。
 # 测试工具用系统自带的 .NET Framework 编译，不用另装 SDK。
 #
@@ -23,7 +24,7 @@ cd "$(dirname "$0")/.."
 
 case "$(uname -s)" in
   MINGW*|MSYS*) ;;
-  *) echo "这个脚本要在 Windows 的 Git Bash 里跑；macOS 用 scripts/macos-smoke.sh"; exit 64 ;;
+  *) echo "这个脚本要用 Git Bash 跑（在 PowerShell 里用 scripts\\windows-smoke.cmd 启动）；macOS 用 scripts/macos-smoke.sh"; exit 64 ;;
 esac
 
 APP=src-tauri/target/debug/iam.exe

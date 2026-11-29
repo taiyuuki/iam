@@ -1,2 +1,4 @@
 # shell 脚本必须保持 LF 换行：Windows 上 git 默认会把它们检出成 CRLF，Git Bash 就跑不起来了
 *.sh text eol=lf
+# 批处理文件反过来，要 CRLF：cmd 处理 LF 换行的批处理文件有时会出错
+*.cmd text eol=crlf
