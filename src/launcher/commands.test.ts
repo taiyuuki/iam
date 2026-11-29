@@ -120,12 +120,29 @@ describe("search", () => {
     expect(titles(search("ac", actions))).toEqual(["切换皮肤：乙", "切换皮肤：丙", "切换皮肤：甲"]);
   });
 
-  it("有输入时最多列 8 条；没有输入时全部列出（现在只有 3 条命令，皮肤多了以后这里会超，留给 resultLimit 处理）", () => {
+  it("最多列 8 条，没有输入时列出的命令也一样（皮肤得保证放得下）", () => {
     const { actions } = fakeActions(
       Array.from({ length: 12 }, (_, index) => ({ name: `s${index}`, title: `皮肤${index}` })),
     );
+    expect(search("", actions)).toHaveLength(8);
     expect(search("皮肤", actions)).toHaveLength(8);
-    expect(search("", actions)).toHaveLength(13);
+  });
+
+  it("条数上限可以由调用方定", () => {
+    const { actions } = fakeActions(
+      Array.from({ length: 12 }, (_, index) => ({ name: `s${index}`, title: `皮肤${index}` })),
+    );
+    expect(search("", actions, 3).map((item) => item.title)).toEqual(["切换皮肤：皮肤0", "切换皮肤：皮肤1", "切换皮肤：皮肤2"]);
+    expect(search("皮肤", actions, 3)).toHaveLength(3);
+  });
+
+  it("每条结果都带着类型，皮肤可以按类型给它们换样子", async () => {
+    const { actions } = fakeActions();
+    const typeOf = (query: string) => search(query, actions).map((item) => item.type);
+    expect(typeOf("12*34")).toEqual(["calc"]);
+    expect(typeOf("example.com")).toEqual(["url"]);
+    expect(typeOf("g tauri")).toEqual(["search"]);
+    expect(typeOf("")).toEqual(["command", "command", "command"]);
   });
 
   it("切换皮肤的命令只换皮肤，自己不收起面板（收不收起由引擎按 keepOpen 决定）", async () => {

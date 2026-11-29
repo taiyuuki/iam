@@ -48,7 +48,7 @@ fn set_panel_size(window: tauri::WebviewWindow, width: f64, height: f64) -> taur
     window.set_size(tauri::LogicalSize::new(width, height))
 }
 
-/// 面板显示着的时候换了宽度不同的皮肤：把它重新摆正（还是光标所在的显示器、水平居中）
+/// 面板显示着的时候换了摆放方式或者宽度不同的皮肤：把它重新摆一次（还是光标所在的显示器）
 #[tauri::command]
 fn center_panel(window: tauri::WebviewWindow) {
     if let Err(error) = panel::place(&window) {
@@ -98,12 +98,15 @@ pub fn run() {
                 .build(),
         )
         .manage(Mutex::new(click_through::HitState::default()))
+        .manage(Mutex::new(panel::PlacementRule::default()))
         .invoke_handler(tauri::generate_handler![
             log,
             get_hotkey,
             config::get_config,
-            config::set_config,
+            config::set_skin,
+            config::set_skin_setting,
             set_panel_size,
+            panel::set_panel_placement,
             center_panel,
             hide_panel,
             open_url,
@@ -145,6 +148,11 @@ pub fn run() {
             }
             click_through::spawn_watcher(app.handle().clone());
 
+            if tauri::is_dev() {
+                // `pnpm tauri dev` 编出来的是这种版本：前端从 Vite 开发服务器加载，没有服务器时面板里什么都没有。
+                // 它和 `pnpm exec tauri build` 写的是同一个文件，冒烟测试靠这一行认出它
+                log_line("开发模式：前端从 Vite 开发服务器加载。冒烟测试要用 pnpm exec tauri build --debug --no-bundle 编出来的版本");
+            }
             log_line(&format!(
                 "ready：快捷键 {hotkey_text}，配置文件 {}",
                 config::path(app.handle()).unwrap_or_default().display()

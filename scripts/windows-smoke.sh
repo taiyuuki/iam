@@ -178,6 +178,13 @@ printf '{\n  "skin": "default"\n}\n' > "$CONFIG"
 
 # 让工具来启动，由它报出进程号（见文件开头的说明）
 APP_PID=$("$TOOL" launch "$APP" "$LOG")
+# `pnpm tauri dev` 和构建写的是同一个文件。拿到的是开发模式的二进制的话，前端要从 Vite 加载，每一项都会失败
+sleep 1
+if grep -q "开发模式" "$LOG" 2>/dev/null; then
+  echo "src-tauri/target/debug/iam.exe 是开发模式的二进制（跑过 pnpm tauri dev 之后就是这样），冒烟测试用不了它。先运行：
+  pnpm exec tauri build --debug --no-bundle"
+  exit 1
+fi
 wait_for "$LOG" "ready：皮肤"
 echo "启动：$(grep "ready：皮肤" "$LOG" | sed 's/^.*ready：/ready：/')"
 

@@ -1,10 +1,12 @@
 //! 面板窗口的显示和隐藏。
 //!
 //! 窗口只在启动时创建一次，之后一直藏着复用：内容早就渲染好了，
-//! 唤出时只是把它摆到光标所在的显示器上，再显示出来。
+//! 唤出时只是把它摆到光标所在的显示器上，再显示出来。怎么摆由当前皮肤的摆放方式决定（见 Placement）。
 
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, WebviewWindow};
 
 use super::{log_line, unix_ms};
@@ -13,11 +15,47 @@ use super::{log_line, unix_ms};
 use super::input_source;
 
 const LABEL: &str = "main";
-/// 面板的上边缘放在显示器高度的百分之几处
-const TOP_RATIO: i32 = 22;
+/// 皮肤没说的时候，面板的上边缘放在显示器高度的百分之几处
+const DEFAULT_TOP_RATIO: i32 = 22;
+/// 摆在光标旁边时，面板离光标多远（逻辑像素）
+const CURSOR_OFFSET: f64 = 24.0;
+
+/// 面板摆在显示器的什么位置。皮肤在清单里写（window.placement、window.topRatio），前端加载皮肤时交过来
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Placement {
+    /// 上部：上边缘在显示器高度的 topRatio 处
+    Top,
+    /// 正中
+    Center,
+    /// 光标的右下方
+    Cursor,
+}
+
+#[derive(Clone, Copy)]
+pub struct PlacementRule {
+    pub placement: Placement,
+    /// placement 是 Top 时，面板的上边缘放在显示器高度的百分之几处
+    pub top_ratio: i32,
+}
+
+impl Default for PlacementRule {
+    fn default() -> Self {
+        Self { placement: Placement::Top, top_ratio: DEFAULT_TOP_RATIO }
+    }
+}
 
 fn panel(app: &AppHandle) -> Option<WebviewWindow> {
     app.get_webview_window(LABEL)
+}
+
+/// 前端加载了一套皮肤，把它的摆放方式交过来。之后每次唤出都按它来
+#[tauri::command]
+pub fn set_panel_placement(app: AppHandle, placement: Placement, top_ratio: f64) {
+    let rule = PlacementRule { placement, top_ratio: top_ratio.round() as i32 };
+    if let Ok(mut current) = app.state::<Mutex<PlacementRule>>().lock() {
+        *current = rule;
+    }
 }
 
 /// 按下快捷键：面板显示着就藏起来，藏着就显示出来
@@ -116,9 +154,10 @@ pub fn focus_lost(app: &AppHandle) {
     });
 }
 
-/// 把面板摆到光标所在的显示器上：水平居中，上边缘在显示器上部
+/// 把面板摆到光标所在的显示器上，怎么摆按当前皮肤的摆放方式来
 pub fn place(window: &WebviewWindow) -> tauri::Result<()> {
     let cursor = window.app_handle().cursor_position()?;
+    let rule = window.app_handle().state::<Mutex<PlacementRule>>().lock().map(|rule| *rule).unwrap_or_default();
     let monitor = window
         .available_monitors()?
         .into_iter()
@@ -134,15 +173,33 @@ pub fn place(window: &WebviewWindow) -> tauri::Result<()> {
         return Ok(());
     };
 
-    // 窗口的逻辑宽度不变，但换到缩放比例不同的显示器上之后，物理宽度会跟着变
+    // 窗口的逻辑尺寸不变，但换到缩放比例不同的显示器上之后，物理尺寸会跟着变
     let scale = monitor.scale_factor();
     let size = window.outer_size()?;
-    let width = (f64::from(size.width) / window.scale_factor()? * scale).round() as i32;
+    let own = window.scale_factor()?;
+    let width = (f64::from(size.width) / own * scale).round() as i32;
+    let height = (f64::from(size.height) / own * scale).round() as i32;
 
     let origin = monitor.position();
     let area = monitor.size();
-    let x = origin.x + (area.width as i32 - width) / 2;
-    let y = origin.y + (area.height as i32 * TOP_RATIO) / 100;
+    let left = origin.x;
+    let top = origin.y;
+    let right = origin.x + area.width as i32;
+    let bottom = origin.y + area.height as i32;
+    // 水平居中。面板比显示器还宽的话贴着左边
+    let center_x = left + (right - left - width).max(0) / 2;
+    let (x, y) = match rule.placement {
+        // 上边缘在 topRatio 处；面板太高的话收回来，下边不超过显示器的底边
+        Placement::Top => (center_x, (top + (bottom - top) * rule.top_ratio / 100).min(bottom - height).max(top)),
+        Placement::Center => (center_x, top + (bottom - top - height).max(0) / 2),
+        // 光标的右下方。放不下就往回收，整个面板留在这块显示器里
+        Placement::Cursor => {
+            let offset = (CURSOR_OFFSET * scale).round() as i32;
+            let x = (cursor.x.round() as i32 + offset).min(right - width).max(left);
+            let y = (cursor.y.round() as i32 + offset).min(bottom - height).max(top);
+            (x, y)
+        }
+    };
     window.set_position(PhysicalPosition::new(x, y))
 }
 

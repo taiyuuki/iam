@@ -4,9 +4,12 @@ import {
   FALLBACK_SKIN,
   listSkins,
   loadSkin,
+  MAX_TRANSITION_MS,
   missingModule,
+  resolveSettings,
   rewriteAssets,
   validate,
+  type SkinSetting,
 } from "./skin";
 
 const MANIFEST = {
@@ -60,8 +63,42 @@ describe("rewriteAssets", () => {
 });
 
 describe("validate（skin.json）", () => {
-  it("合法的清单原样通过", () => {
-    expect(validate(MANIFEST, "demo")).toEqual(MANIFEST);
+  it("合法的清单通过，没写的可选项补上默认值", () => {
+    expect(validate(MANIFEST, "demo")).toEqual({
+      ...MANIFEST,
+      window: { ...MANIFEST.window, placement: "top", topRatio: 22 },
+      resultLimit: 8,
+      transitions: { enter: 0, leave: 0 },
+      settings: [],
+    });
+  });
+
+  it("范围设置项没写 min、max、step、default 时：0 到 1，默认取最小值", () => {
+    const manifest = validate({ ...MANIFEST, settings: [{ key: "opacity", label: "不透明度", type: "range" }] }, "demo");
+    expect(manifest.settings).toEqual([{ key: "opacity", label: "不透明度", type: "range", default: 0, min: 0, max: 1, step: 0.01 }]);
+  });
+
+  it("新字段写了就按写的来", () => {
+    const manifest = validate(
+      {
+        ...MANIFEST,
+        window: { ...MANIFEST.window, placement: "cursor" },
+        resultLimit: 5,
+        transitions: { enter: 120, leave: 100 },
+        settings: [
+          { key: "accent", label: "强调色", type: "color", default: "#7cb2ff" },
+          { key: "blur", label: "模糊", type: "range", min: 0, max: 20, default: 8, step: 2 },
+        ],
+      },
+      "demo",
+    );
+    expect(manifest.window.placement).toBe("cursor");
+    expect(manifest.resultLimit).toBe(5);
+    expect(manifest.transitions).toEqual({ enter: 120, leave: 100 });
+    expect(manifest.settings).toEqual([
+      { key: "accent", label: "强调色", type: "color", default: "#7cb2ff" },
+      { key: "blur", label: "模糊", type: "range", min: 0, max: 20, default: 8, step: 2 },
+    ]);
   });
 
   it("没写标题就用名字，没写版本就是 0", () => {
@@ -77,8 +114,65 @@ describe("validate（skin.json）", () => {
     ["最小高度比最大高度还大", { ...MANIFEST, window: { width: 400, minHeight: 300, maxHeight: 200 } }, "window.minHeight 比 maxHeight 还大"],
     ["缺 surfaces.main", { ...MANIFEST, surfaces: {} }, "缺 surfaces.main"],
     ["入口文件不是文件名", { ...MANIFEST, surfaces: { main: { template: 1, style: "a.css" } } }, "surfaces.main.template / style 应该是文件名"],
+    ["摆放方式不认识", { ...MANIFEST, window: { ...MANIFEST.window, placement: "bottom" } }, "window.placement 只能是 top、center、cursor"],
+    ["topRatio 超出范围", { ...MANIFEST, window: { ...MANIFEST.window, topRatio: 150 } }, "window.topRatio 应该是 0 到 100 之间的数"],
+    ["结果条数不是整数", { ...MANIFEST, resultLimit: 2.5 }, "resultLimit 应该是 1 到 50 的整数"],
+    ["动画时间超了", { ...MANIFEST, transitions: { enter: 100, leave: 9999 } }, `transitions.leave 应该是 0 到 ${MAX_TRANSITION_MS} 之间的毫秒数`],
+    ["settings 不是数组", { ...MANIFEST, settings: {} }, "settings 应该是数组"],
+    [
+      "设置的 key 不合法",
+      { ...MANIFEST, settings: [{ key: "Accent Color", label: "强调色", type: "color", default: "#fff" }] },
+      "settings[0].key 只能用小写字母、数字和连字符，并以字母开头（它会成为 CSS 变量 --skin-<key>）",
+    ],
+    ["设置的 type 不认识", { ...MANIFEST, settings: [{ key: "accent", label: "强调色", type: "font" }] }, "settings[0].type 只能是 color 或 range"],
+    ["范围的 min 比 max 大", { ...MANIFEST, settings: [{ key: "opacity", label: "不透明度", type: "range", min: 1, max: 0 }] }, "settings[0].min 应该是小于 max 的数"],
+    [
+      "范围的默认值超出范围",
+      { ...MANIFEST, settings: [{ key: "opacity", label: "不透明度", type: "range", min: 0, max: 1, default: 2 }] },
+      "settings[0].default 应该是 min 和 max 之间的数",
+    ],
+    [
+      "设置的 key 重复",
+      {
+        ...MANIFEST,
+        settings: [
+          { key: "accent", label: "强调色", type: "color", default: "#fff" },
+          { key: "accent", label: "另一个", type: "color", default: "#000" },
+        ],
+      },
+      "settings 里有重复的 key：accent",
+    ],
   ])("%s：报出原因", (_label, raw, reason) => {
     expect(() => validate(raw, "demo")).toThrow(`皮肤 demo 的 skin.json 不对：${reason}`);
+  });
+});
+
+describe("resolveSettings（清单里的默认值 + 用户改过的值）", () => {
+  const settings: SkinSetting[] = [
+    { key: "accent", label: "强调色", type: "color", default: "#7cb2ff" },
+    { key: "opacity", label: "不透明度", type: "range", default: 0.78, min: 0.3, max: 1, step: 0.01 },
+  ];
+  const defaults = { accent: "#7cb2ff", opacity: 0.78 };
+
+  it("没改过的都是默认值", () => {
+    expect(resolveSettings(settings)).toEqual(defaults);
+    expect(resolveSettings(settings, {})).toEqual(defaults);
+    expect(resolveSettings(settings, null)).toEqual(defaults);
+  });
+
+  it("改过的用改过的值", () => {
+    expect(resolveSettings(settings, { accent: "#ff5a5f", opacity: 0.5 })).toEqual({ accent: "#ff5a5f", opacity: 0.5 });
+  });
+
+  it("配置是手写的，值不对的那一项退回默认值", () => {
+    expect(resolveSettings(settings, { accent: "   " })).toEqual(defaults);
+    expect(resolveSettings(settings, { opacity: 2 })).toEqual(defaults);
+    expect(resolveSettings(settings, { opacity: 0.2 })).toEqual(defaults);
+    expect(resolveSettings(settings, { opacity: "0.5" })).toEqual(defaults);
+  });
+
+  it("配置里的值不是对象，就全用默认值", () => {
+    expect(resolveSettings(settings, "oops")).toEqual(defaults);
   });
 });
 

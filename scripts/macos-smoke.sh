@@ -30,6 +30,12 @@ TARGET="$(uname -m)-apple-macos13.0"
 swiftc -O -target "$TARGET" -module-cache-path "$BUILD/cache" scripts/macos-tool.swift -o "$BUILD/tool" || exit 1
 swiftc -O -target "$TARGET" -module-cache-path "$BUILD/cache" scripts/macos-backdrop.swift -o "$BUILD/backdrop" || exit 1
 TOOL="$BUILD/tool"
+# 没有权限的话，后面每一项都会失败，还不说为什么。所以一开始就查
+if ! "$TOOL" permissions; then
+  echo "缺少权限。合成按键和点击要“辅助功能”，截屏要“屏幕录制”，在“系统设置 → 隐私与安全性”里打开。
+权限跟着启动这个脚本的应用走：从哪个终端（或编辑器）里跑的，就给那个应用打开；也可以直接给 $BUILD/tool 打开。"
+  exit 1
+fi
 INPUT_AT_START=$("$TOOL" input-source)
 CONFIG_EXISTED=0
 
@@ -157,6 +163,13 @@ printf '{\n  "skin": "default"\n}\n' > "$CONFIG"
 
 "$APP" > "$LOG" 2>&1 &
 APP_PID=$!
+# `pnpm tauri dev` 和构建写的是同一个文件。拿到的是开发模式的二进制的话，前端要从 Vite 加载，每一项都会失败
+sleep 0.5
+if grep -q "开发模式" "$LOG" 2>/dev/null; then
+  echo "src-tauri/target/debug/iam 是开发模式的二进制（跑过 pnpm tauri dev 之后就是这样），冒烟测试用不了它。先运行：
+  pnpm exec tauri build --debug --no-bundle"
+  exit 1
+fi
 wait_for "$LOG" "ready：皮肤"
 echo "启动：$(grep "ready：皮肤" "$LOG" | sed 's/^.*ready：/ready：/')"
 

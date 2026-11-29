@@ -8,7 +8,7 @@
 能搜到的内容有：切换皮肤、算式（`12*34`）、网址、网页搜索（`g 关键词`、`b`、`gh`、`w`）。
 应用索引、插件、设置界面、皮肤编辑器都还没有。
 
-Windows 上的冒烟测试是全绿的（Windows 11，150% 缩放）。macOS 上也是全绿，但最近一次跑在改名和修圆角之前，之后还没有重跑。Linux 暂缓。
+两个平台上的冒烟测试都是全绿的：macOS（最近一次在引擎去掉单例、加上皮肤的新字段之后）和 Windows 11（150% 缩放，在那之前）。Linux 暂缓。
 
 ## 跑起来
 
@@ -24,6 +24,10 @@ node scripts/gen-skin-images.mjs            # 重新生成皮肤用的异形图
 
 构建命令里的 `exec` 不能省：`package.json` 里有个叫 `tauri` 的脚本（内容是 `tauri dev`），
 写成 `pnpm tauri build` 会先匹配到它，结果是跑进了开发模式，而且不报错。
+
+`pnpm tauri dev` 和构建写的是同一个文件（`src-tauri/target/debug/iam`），但开发模式的二进制不嵌前端，
+要从 Vite 开发服务器加载。所以跑过 `pnpm tauri dev` 之后要跑冒烟测试，得先重新构建。
+拿到的是开发模式的二进制时，冒烟脚本会直接停下来说明这一点。
 
 Windows 的冒烟测试在 PowerShell 或 cmd 里用 `scripts\windows-smoke.cmd` 启动。它做的事是找到 Git for Windows 自带的 bash，
 用它去执行 `scripts/windows-smoke.sh`（脚本依赖 bash 和它带来的工具，PowerShell 跑不了）；在 Git Bash 里可以直接跑后者。
@@ -83,6 +87,17 @@ skins/default/
 - `window.width` 是面板宽度；高度由内容决定，夹在 `minHeight` 和 `maxHeight` 之间。
 - `hitThreshold` 见下面“哪里能点”。
 
+下面这些不写就用默认值：
+
+- `window.placement`：面板摆在显示器的什么位置，`top`（上部，默认）、`center`（正中）、`cursor`（光标右下方）。
+  `window.topRatio`：`top` 的时候上边缘放在显示器高度的百分之几处，默认 22。
+- `resultLimit`：结果最多列几条，默认 8。没有输入时列出的命令也受它限制，皮肤要保证放得下。
+- `settings`：暴露给用户的设置项，每项是 `{ key, label, type, default }`，`type` 是 `color` 或 `range`（`range` 还有 `min`、`max`、`step`）。
+  每一项的值写成 CSS 变量 `--skin-<key>`，皮肤里写 `var(--skin-accent, #7cb2ff)`；也放在 `launcher.settings` 上。
+  用户改过的值存在配置文件的 `skinSettings` 里（按皮肤名分组），现在只能手改配置文件。值不对的那一项退回默认值。
+- `transitions`：`{ enter, leave }`，入场、离场动画的时间预算（毫秒），默认都是 0，最多 250。
+  **引擎现在只把它读进来，动画本身还没有做。**
+
 ### 模板里能写什么
 
 模板是一个 Vue 模板，根元素必须只有一个，高度跟着内容走（窗口高度就是这么量出来的）。
@@ -91,11 +106,14 @@ skins/default/
 | 模块 | 作用 | 皮肤能改什么 |
 | --- | --- | --- |
 | `<launcher-input placeholder="…">` | 搜索框 | 位置、样式（`.launcher-input`）、占位文字 |
-| `<result-list>` | 结果列表 | 位置、样式；用 `#item` 插槽把“一条结果长什么样”整个换掉；用 `#empty` 换掉没有结果时的提示 |
+| `<result-list>` | 结果列表 | 位置、样式；用插槽把“一条结果长什么样”换掉（见下）；用 `#empty` 换掉没有结果时的提示 |
 
-`#item` 插槽里能拿到 `item`（`title`、`subtitle`、`icon`）、`index`、`selected`。
+插槽的写法：`#item-calc` 这样按类型的插槽只管那一种结果，`#item` 管其余的，都不写就用引擎自带的。
+插槽里能拿到 `item`（`type`、`title`、`subtitle`、`icon`）、`index`、`selected`。现在的类型有 `command`、`calc`、`url`、`search`。
 
-模板里可以通过 `launcher` 读到状态：`launcher.query`、`launcher.items`、`launcher.selectedIndex`、`launcher.hotkey`。
+模板里可以通过 `launcher` 读到状态：`query`、`items`、`selectedIndex`、`visible`、`hotkey`、`settings`（当前皮肤的设置项各是多少），
+以及 `platform`（`macos`、`windows`、`linux`）。也可以调它的动作：`launcher.select(序号)`、`launcher.run(条目)`、`launcher.hide()`、`launcher.clear()`。
+面板显示着的时候，皮肤根元素上带 `data-visible`。
 键盘操作（方向键、回车、Esc）挂在引擎上，和皮肤无关。
 
 参考 `skins/default`（深色、一整块异形图、用引擎自带的结果项）和 `skins/split`（浅色、搜索条和结果卡片是两个分开的形状、
@@ -120,17 +138,19 @@ skins/default/
 ```
 src/
   engine/          皮肤引擎
-    skin.ts        皮肤包的格式、加载、校验、回落
+    skin.ts        皮肤包的格式、加载、校验
     render.ts      运行时编译皮肤模板并挂载
     hitMask.ts     按 data-hit 元素算命中掩码
-    index.ts       把皮肤、状态、窗口接在一起：换肤、量高度、交掩码
-    bridge.ts      调用 Rust 命令
+    index.ts       引擎（createEngine）：把皮肤、状态、窗口接在一起，换肤、量高度、交掩码
+    bridge.ts      和 Rust 打交道的接口 Bridge，以及走 Tauri 的那一个实现
   launcher/        和皮肤无关的启动器逻辑
-    state.ts       状态（query、items、selectedIndex…），皮肤模板里的 launcher 就是它
+    state.ts       状态和动作（createLauncher）：皮肤模板里的 launcher 就是它返回的那个对象
+    context.ts     功能模块从这里拿到启动器（provide / inject）
     commands.ts    输入 -> 结果；现在有切换皮肤、网页搜索、算式、链接、退出
     calculator.ts  算式解析
     keyboard.ts    方向键、回车、Esc
-    *.test.ts      和源文件放在一起的单元测试（pnpm check）
+    platform.ts    现在是什么系统
+    *.test.ts      和源文件放在一起的测试（pnpm check）
   modules/         功能模块：LauncherInput.vue、ResultList.vue
 src-tauri/src/
   lib.rs           命令、全局快捷键注册
@@ -167,11 +187,10 @@ verification/           最近一次冒烟测试的截图和输出
 | 默认皮肤的点击穿透：圆角外、缺口、阴影穿透；搜索框、页脚由面板接收 | 通过 |
 | Esc 收起，之后连续 8 次采样面板都不在屏幕上 | 通过 |
 | 输入法：唤出后切到英文键盘，收起后切回拼音 | 通过 |
-| 唤出的过程中没有出现几乎纯色的一帧（5 个周期，124 帧） | 通过，但精度有限，见下 |
+| 唤出的过程中没有出现几乎纯色的一帧（5 个周期，143 帧） | 通过，但精度有限，见下 |
 
-耗时（这台机器上）：应用收到快捷键之后，摆放、显示、聚焦一共 6–12 毫秒；
-从按键到面板出现在屏幕上，外部量到的是 61–88 毫秒，其中包含模拟按键自己的 20 毫秒间隔和约 12 毫秒的截帧间隔。
-第一次唤出比之后慢一些。
+耗时（这台机器上）：应用收到快捷键之后，摆放、显示、聚焦一共 14 毫秒左右（第一次唤出要慢一些）；
+从按键到面板出现在屏幕上，外部量到的是 54–69 毫秒，其中包含模拟按键自己的 20 毫秒间隔和约 11 毫秒的截帧间隔。
 
 运行测试会移动鼠标、模拟键盘，期间不要操作。它会临时改配置文件里的皮肤，结束时恢复原样。
 
@@ -190,13 +209,13 @@ Windows 上的 `scripts/windows-smoke.sh` 流程和检查项都一样，只有�
 - **输入法**：面板唤出、收起前后，键盘布局都没变（`0804`，中文）。iAm 在 Windows 上不切输入法。
 - **耗时**：应用收到快捷键之后，摆放、显示、聚焦一共 33 毫秒（macOS 上是 6–12）；从按键到面板出现在屏幕上是 67–74 毫秒。
 - **闪屏**：5 个周期 209 帧，平均每帧 7 毫秒，面板出现之后没有几乎纯色的帧。
+- **冒烟测试里应用一启动就是前台应用**：输出里面板还藏着的时候，“前台应用”就已经是 iam 了，键盘焦点在面板里。
+  手测正常启动时不会抢走别的窗口的键盘焦点；测试里会，多半是工具启动它的方式造成的（没有深究）。
 
 Windows 上还没测的：
 
 - 100% 和 200% 的缩放（只跑过 150%）。
 - 中文输入法下的实际输入。冒烟测试打字是按 Unicode 注入的，不经过输入法，所以“在面板里按字母会不会进输入法的组词框”要用手试。
-- 启动时的焦点。冒烟测试的输出里，应用刚启动、面板还藏着的时候它就已经是前台应用了（键盘焦点在面板里）。
-  日常使用中启动 iAm 会不会因此抢走别的窗口的键盘焦点，要用手确认。
 
 ## 单元测试
 
@@ -206,14 +225,15 @@ Windows 上还没测的：
 - 输入怎么变成结果：算式、网址、各个搜索引擎；按匹配的准确度排序；有输入时最多 8 条。
 - 命中掩码的几何部分：九宫格的逆映射、`border-image-slice` 和 `border-image-width` 的写法怎么解析、圆角矩形、游程编码。
 - 皮肤包：清单校验的每一种报错、资源路径的改写、加载失败的原因。另外会检查每套内置皮肤：清单合法、必填的模块都在、引用的图片都在。
+- 引擎本身（`engine.test.ts`）：用假的 bridge 在 happy-dom 里把皮肤真的挂起来，从外面打字、按键，测换肤、回退、设置项、摆放方式。
+  布局相关的部分只验证“调了、参数对”，真实的布局靠冒烟测试。
 
 ## 已知的限制
 
 - **Windows 上只跑过 150% 缩放。** 100%、200%、多显示器都没有测。
 - **Windows 上不切输入法。** macOS 上唤出时会切到英文键盘、收起时切回去；Windows 上没有做这件事，中文输入法下的实际输入也没有测过（冒烟测试打字是按 Unicode 注入的，不经过输入法）。
 - **皮肤只能打包在程序里**（`public/skins/`）。从外部目录加载皮肤还没有做。
-- **结果最多显示 8 条**，皮肤要保证放得下。超出 `maxHeight` 的部分会被裁掉。
-- **没有输入时结果不截断**：有输入时最多列 8 条，没有输入时把命令全部列出来。现在一共只有 3 条命令，不会出问题；皮肤多了以后会超出面板。留给 M2 的 `resultLimit`。
+- **结果最多显示 8 条**（皮肤可以用 `resultLimit` 改），皮肤要保证放得下。超出 `maxHeight` 的部分会被裁掉。
 - **点击穿透有一个十几毫秒的时间窗**：光标刚出轮廓就点击，点击会被面板的透明部分吃掉。原因和数据见 `../tauri-irregular-edge`。
 - **闪屏测试的精度有限**：每帧大约 12 毫秒，比这更短的闪可能漏掉。
 - Retina 屏幕、多显示器、不同缩放比例之间移动窗口，都没有测。

@@ -9,10 +9,12 @@
 //   macos-tool shot   <pid> <输出.png>          截面板矩形范围。面板后面必须是棋盘格窗口，否则不截
 //   macos-tool flash  <pid>                     面板显示着时调用：先收起，再按快捷键唤出，期间连续截帧
 //   macos-tool input-source [<名字>]            打印当前输入法；给了名字就切过去
+//   macos-tool permissions                      合成按键要的辅助功能权限、截屏要的屏幕录制权限，给了没有
 //
 // 用 swiftc -target arm64-apple-macos13.0 编译，见 scripts/macos-smoke.sh。
 
 import AppKit
+import ApplicationServices
 import Carbon
 import CoreGraphics
 import Foundation
@@ -240,6 +242,18 @@ func flash(pid: pid_t) {
   exit(plain == 0 && plainBefore == 0 && latencies.count == presses.count ? 0 : 1)
 }
 
+// ---- permissions ----
+
+/// 合成按键和点击要辅助功能权限，截屏要屏幕录制权限。没给的话事件被悄悄丢掉，测出来的每一项都是失败，还不说为什么。
+/// 所以测试一开始先查一遍。权限是跟着“启动这个工具的应用”走的（从终端里跑就是那个终端应用）
+func permissions() {
+  let accessibility = AXIsProcessTrusted()
+  let screenRecording = CGPreflightScreenCaptureAccess()
+  print("辅助功能：\(accessibility ? "有" : "没有")")
+  print("屏幕录制：\(screenRecording ? "有" : "没有")")
+  exit(accessibility && screenRecording ? 0 : 1)
+}
+
 // ---- info ----
 
 func info(pid: pid_t) {
@@ -281,6 +295,7 @@ let usage = """
   macos-tool shot   <pid> <输出.png>
   macos-tool flash  <pid>
   macos-tool input-source [<名字>]
+  macos-tool permissions
 """
 
 let arguments = CommandLine.arguments
@@ -306,6 +321,8 @@ case "input-source" where arguments.count == 2:
   print(currentInputSourceId())
 case "input-source" where arguments.count == 3:
   selectInputSource(id: arguments[2])
+case "permissions" where arguments.count == 2:
+  permissions()
 default:
   print(usage)
   exit(64)

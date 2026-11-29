@@ -20,9 +20,16 @@ export interface LauncherActions {
 
 export interface LauncherItem {
   id: string;
+  /** 结果的类型，比如 command、calc、url、search。皮肤可以按类型给结果换一种样子（#item-calc 这样的插槽） */
+  type: string;
   title: string;
   subtitle?: string;
+  /** 图标：一个字或者符号 */
   icon?: string;
+  /** 图标是图片的时候（比如应用的图标） */
+  iconUrl?: string;
+  /** 右侧的一行提示 */
+  hint?: string;
   /** 除了标题之外还能被搜到的词 */
   keywords?: string[];
   /** 执行之后不隐藏面板，比如切换皮肤 */
@@ -30,8 +37,8 @@ export interface LauncherItem {
   run(): void | Promise<void>;
 }
 
-/** 结果最多显示这么多项，皮肤要保证这么多项放得下 */
-const MAX_ITEMS = 8;
+/** 结果默认最多列这么多项，皮肤要保证这么多项放得下。皮肤可以在自己的清单里改（resultLimit） */
+export const DEFAULT_RESULT_LIMIT = 8;
 
 const SEARCH_ENGINES = [
   { key: "g", names: ["google"], title: "Google", icon: "G", prefix: "https://www.google.com/search?q=" },
@@ -40,10 +47,11 @@ const SEARCH_ENGINES = [
   { key: "w", names: ["wiki"], title: "维基百科", icon: "W", prefix: "https://zh.wikipedia.org/w/index.php?search=" },
 ];
 
-export function search(query: string, actions: LauncherActions): LauncherItem[] {
+/** 输入一段文字，得到一组结果，最多 limit 条（没有输入时列出的命令也一样受限：皮肤得保证放得下） */
+export function search(query: string, actions: LauncherActions, limit = DEFAULT_RESULT_LIMIT): LauncherItem[] {
   const text = query.trim();
-  if (!text) return staticItems(actions);
-  return [...instantItems(text, actions), ...matchedItems(text, actions)].slice(0, MAX_ITEMS);
+  const items = text ? [...instantItems(text, actions), ...matchedItems(text, actions)] : staticItems(actions);
+  return items.slice(0, limit);
 }
 
 /** 看一眼输入就能确定的结果：算式、链接、“g 关键词”这样的网页搜索 */
@@ -55,6 +63,7 @@ function instantItems(text: string, actions: LauncherActions): LauncherItem[] {
       return [
         {
           id: "calculator",
+          type: "calc",
           title: `= ${result}`,
           subtitle: "回车把结果复制到剪贴板",
           icon: "=",
@@ -67,7 +76,7 @@ function instantItems(text: string, actions: LauncherActions): LauncherItem[] {
 
   const url = asUrl(text);
   if (url) {
-    return [{ id: "url", title: text, subtitle: "打开链接", icon: "↗", run: () => actions.openUrl(url) }];
+    return [{ id: "url", type: "url", title: text, subtitle: "打开链接", icon: "↗", run: () => actions.openUrl(url) }];
   }
 
   const [head, ...tail] = text.split(/\s+/);
@@ -77,6 +86,7 @@ function instantItems(text: string, actions: LauncherActions): LauncherItem[] {
     return [
       {
         id: `search:${engine.title}`,
+        type: "search",
         title: keyword,
         subtitle: `在 ${engine.title} 里搜索`,
         icon: engine.icon,
@@ -102,6 +112,7 @@ function staticItems(actions: LauncherActions): LauncherItem[] {
   return [
     ...actions.skins().map((skin) => ({
       id: `skin:${skin.name}`,
+      type: "command",
       title: `切换皮肤：${skin.title}`,
       subtitle: skin.name,
       icon: "◐",
@@ -111,6 +122,7 @@ function staticItems(actions: LauncherActions): LauncherItem[] {
     })),
     {
       id: "quit",
+      type: "command",
       title: "退出 iAm",
       icon: "⏻",
       keywords: ["quit", "exit", "退出"],

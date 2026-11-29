@@ -4,60 +4,76 @@
  */
 
 import { createApp, type App } from "vue";
-import { launcher } from "../launcher/state";
+import { launcherKey } from "../launcher/context";
+import type { Launcher } from "../launcher/state";
 import LauncherInput from "../modules/LauncherInput.vue";
 import ResultList from "../modules/ResultList.vue";
 import type { Skin } from "./skin";
 
-let app: App | null = null;
-const style = document.createElement("style");
-
 /** 皮肤可以用的功能模块。皮肤模板里直接写标签名 */
 const modules = { LauncherInput, ResultList };
 
-export function mountSkin(skin: Skin): void {
-  unmountSkin();
+/** 皮肤挂在什么上面 */
+export interface SkinHost {
+  /** 皮肤挂在这个元素里面 */
+  container: HTMLElement;
+  /** 皮肤模板里通过 launcher 访问的那个对象 */
+  launcher: Launcher;
+  setQuery(query: string): void;
+}
 
+export interface SkinView {
+  /** 皮肤的根元素。窗口高度跟着它走 */
+  root: HTMLElement;
+  /** 卸掉皮肤：停掉 Vue、拿走样式表 */
+  unmount(): void;
+}
+
+export function mountSkin(skin: Skin, host: SkinHost): SkinView {
+  const style = document.createElement("style");
   style.textContent = skin.css;
   document.head.append(style);
-  document.documentElement.style.setProperty("--launcher-width", `${skin.manifest.window.width}px`);
+
+  // --launcher-width 设两处：皮肤自己（在容器上），还有文档（页面骨架里 body 的宽度读的是它）
+  const width = `${skin.manifest.window.width}px`;
+  host.container.style.setProperty("--launcher-width", width);
+  document.documentElement.style.setProperty("--launcher-width", width);
+
+  let app: App | null = null;
+  const unmount = (): void => {
+    app?.unmount();
+    app = null;
+    style.remove();
+  };
 
   try {
     app = createApp({
       components: modules,
       // 皮肤模板里通过 launcher 访问状态和动作
-      setup: () => ({ launcher }),
+      setup: () => ({ launcher: host.launcher }),
       template: skin.template,
     });
+    // 功能模块不 import 启动器，从这里拿
+    app.provide(launcherKey, { launcher: host.launcher, setQuery: host.setQuery });
     app.config.warnHandler = (message) => console.warn(`皮肤 ${skin.name}：${message}`);
-    app.mount("#app");
+    app.mount(host.container);
   } catch (error) {
-    app = null;
+    unmount();
     throw new Error(`皮肤 ${skin.name} 的模板有问题：${error instanceof Error ? error.message : String(error)}`);
   }
 
   // 窗口的高度按根元素的自然高度来定，所以根元素必须只有一个
-  const root = document.querySelector("#app > *");
-  if (!root || root.nextElementSibling) {
-    unmountSkin();
+  const root = host.container.firstElementChild;
+  if (!(root instanceof HTMLElement) || root.nextElementSibling) {
+    unmount();
     throw new Error(`皮肤 ${skin.name} 的模板必须有且只有一个根元素`);
   }
-}
 
-export function unmountSkin(): void {
-  app?.unmount();
-  app = null;
-}
-
-/** 皮肤的根元素。窗口高度跟着它走 */
-export function skinRoot(): HTMLElement {
-  const root = document.querySelector<HTMLElement>("#app > *");
-  if (!root) throw new Error("皮肤还没有渲染出来");
-  return root;
+  return { root, unmount };
 }
 
 /** 把光标放进搜索框：面板一唤出来就能直接打字 */
-export function focusInput(): void {
-  const input = document.querySelector<HTMLInputElement>(".launcher-input");
+export function focusInput(scope: ParentNode): void {
+  const input = scope.querySelector<HTMLInputElement>(".launcher-input");
   if (input && document.activeElement !== input) input.focus();
 }

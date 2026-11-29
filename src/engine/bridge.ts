@@ -1,31 +1,67 @@
-/** 和 Rust 侧打交道的全部入口。窗口的显示、隐藏、改尺寸都由 Rust 做，前端只发请求 */
+/**
+ * 和 Rust 侧打交道的全部入口。窗口的显示、隐藏、改尺寸都由 Rust 做，前端只发请求。
+ *
+ * 写成接口是为了能换：测试和预览用一个假的 bridge，就能不开窗口把皮肤渲染出来。
+ */
 
 import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
 export interface LauncherConfig {
   /** 当前用的皮肤 */
   skin: string;
+  /** 每套皮肤的设置项各是多少：皮肤名 -> (设置项 -> 值) */
+  skinSettings?: Record<string, Record<string, string | number>>;
 }
 
-export const bridge = {
-  log: (message: string) => invoke<void>("log", { message }),
-  getHotkey: () => invoke<string>("get_hotkey"),
-  getConfig: () => invoke<LauncherConfig>("get_config"),
-  setConfig: (skin: string) => invoke<void>("set_config", { skin }),
+/** 面板摆在显示器的什么位置，和 skin.json 里的 window.placement、window.topRatio 对应 */
+export interface PanelPlacement {
+  placement: "top" | "center" | "cursor";
+  topRatio: number;
+}
 
-  setPanelSize: (width: number, height: number) => invoke<void>("set_panel_size", { width, height }),
-  /** 把面板重新摆到光标所在的显示器上（水平居中）。换了一套宽度不同的皮肤之后用 */
-  centerPanel: () => invoke<void>("center_panel"),
-  setHitMask: (width: number, height: number, runs: number[]) => invoke<void>("set_hit_mask", { width, height, runs }),
-  hide: () => invoke<void>("hide_panel"),
+export interface Bridge {
+  log(message: string): Promise<void>;
+  getHotkey(): Promise<string>;
+  getConfig(): Promise<LauncherConfig>;
+  setSkin(name: string): Promise<void>;
 
-  openUrl: (url: string) => invoke<void>("open_url", { url }),
-  copyText: (text: string) => invoke<void>("copy_text", { text }),
-  quit: () => invoke<void>("quit"),
+  /** 皮肤加载之后告诉 Rust 这套皮肤想怎么摆。之后每次唤出面板都按它来 */
+  setPanelPlacement(placement: PanelPlacement): Promise<void>;
+  setPanelSize(width: number, height: number): Promise<void>;
+  /** 把面板重新摆一次（还是光标所在的显示器）。换了一套宽度不同的皮肤之后用 */
+  centerPanel(): Promise<void>;
+  setHitMask(width: number, height: number, runs: number[]): Promise<void>;
+  hide(): Promise<void>;
+
+  openUrl(url: string): Promise<void>;
+  copyText(text: string): Promise<void>;
+  quit(): Promise<void>;
 
   /** 面板被唤出。at 是 Rust 侧按下快捷键的时刻（Unix 时间毫秒），用来量“从按键到画面更新”要多久 */
-  onShow: (handler: (at: number) => void) =>
-    listen<{ at: number }>("launcher-show", (event) => handler(event.payload.at)),
-  onHide: (handler: () => void) => listen("launcher-hide", () => handler()),
-};
+  onShow(handler: (at: number) => void): Promise<UnlistenFn>;
+  onHide(handler: () => void): Promise<UnlistenFn>;
+}
+
+/** 真的那一个：走 Tauri 的 invoke 和事件 */
+export function createTauriBridge(): Bridge {
+  return {
+    log: (message) => invoke<void>("log", { message }),
+    getHotkey: () => invoke<string>("get_hotkey"),
+    getConfig: () => invoke<LauncherConfig>("get_config"),
+    setSkin: (name) => invoke<void>("set_skin", { name }),
+
+    setPanelPlacement: ({ placement, topRatio }) => invoke<void>("set_panel_placement", { placement, topRatio }),
+    setPanelSize: (width, height) => invoke<void>("set_panel_size", { width, height }),
+    centerPanel: () => invoke<void>("center_panel"),
+    setHitMask: (width, height, runs) => invoke<void>("set_hit_mask", { width, height, runs }),
+    hide: () => invoke<void>("hide_panel"),
+
+    openUrl: (url) => invoke<void>("open_url", { url }),
+    copyText: (text) => invoke<void>("copy_text", { text }),
+    quit: () => invoke<void>("quit"),
+
+    onShow: (handler) => listen<{ at: number }>("launcher-show", (event) => handler(event.payload.at)),
+    onHide: (handler) => listen("launcher-hide", () => handler()),
+  };
+}

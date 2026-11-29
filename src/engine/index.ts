@@ -1,140 +1,256 @@
 /**
- * 引擎：把皮肤、功能模块、启动器的状态和 Rust 那边的窗口接在一起。
+ * 引擎：把皮肤、功能模块、启动器的状态和窗口（通过 bridge）接在一起。
  *
  * 启动时读配置里的皮肤名字，把皮肤渲染出来，量出内容的高度，告诉 Rust 窗口该多大，
  * 再按皮肤的布局算出命中掩码交给 Rust。内容变了就重复后两步。
+ *
+ * 引擎可以创建实例，不依赖面板窗口：换一个容器和一个假的 bridge，就能在别处用同样的代码渲染皮肤。
  */
 
 import { watch } from "vue";
-import { bridge } from "./bridge";
-import { encodeRuns, buildHitMask } from "./hitMask";
-import { focusInput, mountSkin, skinRoot } from "./render";
-import { DEFAULT_SKIN, FALLBACK_SKIN, listSkins, loadSkin, type Skin } from "./skin";
+import type { LauncherActions } from "../launcher/commands";
 import { installKeyboard } from "../launcher/keyboard";
-import { launcher, setActions, setQuery, setVisible } from "../launcher/state";
+import { detectPlatform } from "../launcher/platform";
+import { createLauncher, type Launcher } from "../launcher/state";
+import type { Bridge, LauncherConfig } from "./bridge";
+import { buildHitMask, encodeRuns } from "./hitMask";
+import { focusInput, mountSkin, type SkinView } from "./render";
+import { DEFAULT_SKIN, FALLBACK_SKIN, listSkins, loadSkin, resolveSettings, type Skin } from "./skin";
 
-let skin: Skin = FALLBACK_SKIN;
-/** 上一次告诉 Rust 的窗口尺寸 */
-let size = { width: 0, height: 0 };
-let relayoutQueued = false;
-let resizeObserver: ResizeObserver | null = null;
+/** 配置文件和环境变量里都没写快捷键时用它 */
+const DEFAULT_HOTKEY = "Alt+Space";
 
-export async function startLauncher(): Promise<void> {
-  installKeyboard();
+/** 皮肤的设置项写成 CSS 变量时的名字 */
+const settingVariable = (key: string) => `--skin-${key}`;
 
-  await bridge.onShow((pressedAt) => {
-    setVisible(true);
-    focusInput();
-    // 量一下从“快捷键按下”到“这一帧画完”过了多久，顺便记下焦点在不在搜索框里
-    requestAnimationFrame(() => {
-      const focused = document.activeElement?.classList.contains("launcher-input") ? "在" : "不在";
-      void bridge.log(`shown：从快捷键按下到这一帧 ${Date.now() - pressedAt} 毫秒，焦点${focused}搜索框里`);
-    });
-  });
+export interface EngineOptions {
+  /** 皮肤挂在这个元素里面 */
+  container: HTMLElement;
+  bridge: Bridge;
+}
 
-  await bridge.onHide(() => {
-    setVisible(false);
-    // 趁面板藏着的时候把输入清掉，内容恢复成默认的样子，下次显示时窗口尺寸不用再变
-    setQuery("");
-    // 让搜索框失焦。它要是带着焦点等到下次显示，窗口一回来就成第一响应者，
-    // 系统会在这时冒出一个输入法提示（macOS 上是个“A”），压在皮肤上；唤出之后再重新聚焦就没有这个提示
-    (document.activeElement as HTMLElement | null)?.blur?.();
-  });
+export interface Engine {
+  /** 皮肤能看到的那个对象 */
+  readonly launcher: Launcher;
+  /** 当前用的皮肤 */
+  readonly skin: Skin;
+  /** 读配置，装上配置里的那套皮肤 */
+  start(): Promise<void>;
+  /** 换一套皮肤 */
+  useSkin(name: string): Promise<void>;
+  /** 让窗口的高度跟上内容，再按现在的布局重算命中掩码 */
+  relayout(): Promise<void>;
+  /** 不再用这个引擎：卸掉皮肤，卸掉监听 */
+  dispose(): void;
+}
 
-  const [config, hotkey, manifests] = await Promise.all([bridge.getConfig(), bridge.getHotkey(), listSkins()]);
-  setActions({
-    hotkey,
+export function createEngine(options: EngineOptions): Engine {
+  const { container, bridge } = options;
+
+  let skin: Skin = FALLBACK_SKIN;
+  let view: SkinView | null = null;
+  let config: LauncherConfig | null = null;
+  /** 上一次告诉 Rust 的窗口尺寸 */
+  let size = { width: 0, height: 0 };
+  /** 上一套皮肤在容器上写了哪些设置项变量，换肤时要拿走 */
+  let settingKeys: string[] = [];
+  /** 上一次交给 Rust 的摆放方式 */
+  let placement = "";
+  let relayoutQueued = false;
+  let resizeObserver: ResizeObserver | null = null;
+  /** 引擎装上的监听，dispose 的时候逐个卸掉 */
+  const stops: Array<() => void> = [];
+  let skins: Array<{ name: string; title: string }> = [];
+
+  const actions: LauncherActions = {
+    hotkey: DEFAULT_HOTKEY,
     hide: () => bridge.hide(),
     openUrl: (url) => bridge.openUrl(url),
     copyText: (text) => bridge.copyText(text),
     quit: () => bridge.quit(),
-    skins: () => manifests.map(({ name, title }) => ({ name, title })),
+    skins: () => skins,
     useSkin: (name) => useSkin(name),
+  };
+  const { launcher, controls } = createLauncher({
+    hotkey: DEFAULT_HOTKEY,
+    platform: detectPlatform(),
+    actions,
+    resultLimit: () => skin.manifest.resultLimit,
   });
-  setQuery("");
 
-  await useSkin(config.skin);
+  async function start(): Promise<void> {
+    stops.push(
+      installKeyboard(window, {
+        isVisible: () => launcher.visible,
+        moveSelection: controls.moveSelection,
+        runSelected: controls.runSelected,
+        hide: () => launcher.hide(),
+      }),
+    );
 
-  // 结果和选中项一变就打一行日志，方便从外面（冒烟测试、终端）看到面板里的状态
-  watch(
-    () => `${launcher.selectedIndex} | ${launcher.items.map((item) => item.title).join(" | ")}`,
-    (summary) => void bridge.log(`list: ${summary}`),
-  );
+    await bridge.onShow((pressedAt) => {
+      controls.setVisible(true);
+      focusInput(container);
+      // 量一下从“快捷键按下”到“这一帧画完”过了多久，顺便记下焦点在不在搜索框里
+      requestAnimationFrame(() => {
+        const focused = document.activeElement?.classList.contains("launcher-input") ? "在" : "不在";
+        void bridge.log(`shown：从快捷键按下到这一帧 ${Date.now() - pressedAt} 毫秒，焦点${focused}搜索框里`);
+      });
+    });
 
-  await bridge.log(`ready：皮肤 ${skin.name}，快捷键 ${hotkey}`);
-}
+    await bridge.onHide(() => {
+      controls.setVisible(false);
+      // 趁面板藏着的时候把输入清掉，内容恢复成默认的样子，下次显示时窗口尺寸不用再变
+      controls.setQuery("");
+      // 让搜索框失焦。它要是带着焦点等到下次显示，窗口一回来就成第一响应者，
+      // 系统会在这时冒出一个输入法提示（macOS 上是个“A”），压在皮肤上；唤出之后再重新聚焦就没有这个提示
+      (document.activeElement as HTMLElement | null)?.blur?.();
+    });
 
-/** 换一套皮肤。想要的那套用不了就退回默认皮肤，默认也不行就退回写在代码里的后备皮肤 */
-async function useSkin(name: string): Promise<void> {
-  let next: Skin | null = null;
-  try {
-    next = await loadSkin(name);
-  } catch (error) {
-    await warn(`皮肤 ${name} 加载不了：${describe(error)}`);
+    const [loaded, hotkey, manifests] = await Promise.all([bridge.getConfig(), bridge.getHotkey(), listSkins()]);
+    config = loaded;
+    skins = manifests.map(({ name, title }) => ({ name, title }));
+    launcher.hotkey = hotkey;
+    controls.setQuery("");
+
+    await useSkin(loaded.skin);
+
+    // 面板显示着的时候，皮肤的根元素上带 data-visible，皮肤可以拿它做出入场动画
+    stops.push(watch(() => launcher.visible, (visible) => view?.root.toggleAttribute("data-visible", visible)));
+    // 结果和选中项一变就打一行日志，方便从外面（冒烟测试、终端）看到面板里的状态
+    stops.push(
+      watch(
+        () => `${launcher.selectedIndex} | ${launcher.items.map((item) => item.title).join(" | ")}`,
+        (summary) => void bridge.log(`list: ${summary}`),
+      ),
+    );
+
+    await bridge.log(`ready：皮肤 ${skin.name}，快捷键 ${hotkey}`);
   }
-  if (!next && name !== DEFAULT_SKIN) {
+
+  /**
+   * 换一套皮肤。想要的那套用不了就退回默认皮肤，默认也不行就退回写在代码里的后备皮肤。
+   * “用不了”包括读不到和挂不上（模板有语法错误、根元素不止一个），两种情况走的是同一条退路。
+   */
+  async function useSkin(name: string): Promise<void> {
+    let first = true;
+    for (const candidate of new Set([name, DEFAULT_SKIN, FALLBACK_SKIN.name])) {
+      const next = await load(candidate, first);
+      first = false;
+      if (!next) continue;
+      try {
+        await applySkin(next);
+        break;
+      } catch (error) {
+        await warn(`皮肤 ${next.name} 用不了：${describe(error)}`);
+        // 连写在代码里的后备皮肤都挂不上，就没有别的办法了
+        if (next === FALLBACK_SKIN) throw error;
+      }
+    }
+    await bridge.setSkin(skin.name === FALLBACK_SKIN.name ? DEFAULT_SKIN : skin.name);
+    await bridge.log(`skin：${skin.name}`);
+  }
+
+  /** 后备皮肤写在代码里，不用读。别的皮肤读不到就记一笔，返回 null */
+  async function load(name: string, first: boolean): Promise<Skin | null> {
+    if (name === FALLBACK_SKIN.name) return FALLBACK_SKIN;
     try {
-      next = await loadSkin(DEFAULT_SKIN);
+      return await loadSkin(name);
     } catch (error) {
-      await warn(`默认皮肤也加载不了：${describe(error)}`);
+      const who = !first && name === DEFAULT_SKIN ? "默认皮肤也" : `皮肤 ${name} `;
+      await warn(`${who}加载不了：${describe(error)}`);
+      return null;
     }
   }
 
-  const chosen = next ?? FALLBACK_SKIN;
-  try {
-    await applySkin(chosen);
-  } catch (error) {
-    await warn(`皮肤 ${chosen.name} 用不了：${describe(error)}`);
-    if (chosen === FALLBACK_SKIN) throw error;
-    await applySkin(FALLBACK_SKIN);
+  async function applySkin(next: Skin): Promise<void> {
+    view?.unmount();
+
+    // 皮肤的设置项：清单里的默认值加上用户改过的，写成 CSS 变量。上一套皮肤的变量先拿走
+    for (const key of settingKeys) container.style.removeProperty(settingVariable(key));
+    const settings = resolveSettings(next.manifest.settings, config?.skinSettings?.[next.name]);
+    settingKeys = Object.keys(settings);
+    for (const [key, value] of Object.entries(settings)) container.style.setProperty(settingVariable(key), String(value));
+    controls.setSettings(settings);
+
+    view = mountSkin(next, { container, launcher, setQuery: controls.setQuery });
+    view.root.toggleAttribute("data-visible", launcher.visible);
+    skin = next;
+    // 结果最多列几条是皮肤说了算的，换了皮肤就按新的上限把当前的输入重算一遍
+    controls.setQuery(launcher.query);
+
+    // 摆放方式跟着皮肤走，之后每次唤出都按它来
+    const bounds = next.manifest.window;
+    await bridge.setPanelPlacement({ placement: bounds.placement, topRatio: bounds.topRatio });
+    const moved = `${bounds.placement}:${bounds.topRatio}` !== placement;
+    placement = `${bounds.placement}:${bounds.topRatio}`;
+    const widthChanged = bounds.width !== size.width;
+
+    // 内容一变，窗口高度和命中掩码都得跟着变
+    resizeObserver?.disconnect();
+    resizeObserver = new ResizeObserver(queueRelayout);
+    resizeObserver.observe(view.root);
+    // 窗口自己变了（换到缩放比例不同的显示器）时，元素相对窗口的位置也会变
+    resizeObserver.observe(document.documentElement);
+
+    await document.fonts?.ready;
+    await relayout();
+
+    // 宽度变了的话 relayout 已经重新摆放过；只换了摆放方式、面板又正显示着，就再摆一次
+    if (moved && !widthChanged && launcher.visible) await bridge.centerPanel();
   }
-  await bridge.setConfig(skin.name === FALLBACK_SKIN.name ? DEFAULT_SKIN : skin.name);
-  await bridge.log(`skin：${skin.name}`);
-}
 
-async function applySkin(next: Skin): Promise<void> {
-  mountSkin(next);
-  skin = next;
-
-  // 内容一变，窗口高度和命中掩码都得跟着变
-  resizeObserver?.disconnect();
-  resizeObserver = new ResizeObserver(queueRelayout);
-  resizeObserver.observe(skinRoot());
-  // 窗口自己变了（换到缩放比例不同的显示器）时，元素相对窗口的位置也会变
-  resizeObserver.observe(document.documentElement);
-
-  await document.fonts.ready;
-  await relayout();
-}
-
-/** 让窗口的高度跟上内容，再按现在的布局重算命中掩码 */
-async function relayout(): Promise<void> {
-  const { width, minHeight, maxHeight } = skin.manifest.window;
-  const height = Math.min(maxHeight, Math.max(minHeight, Math.ceil(skinRoot().getBoundingClientRect().height)));
-  const widthChanged = width !== size.width;
-  if (widthChanged || height !== size.height) {
-    await bridge.setPanelSize(width, height);
-    size = { width, height };
-    // 宽度变了说明换了皮肤。面板这会儿要是正显示着，它的左边不会动，看起来就偏到一边去了
-    if (widthChanged) await bridge.centerPanel();
+  async function relayout(): Promise<void> {
+    if (!view) return;
+    const { width, minHeight, maxHeight } = skin.manifest.window;
+    const height = Math.min(maxHeight, Math.max(minHeight, Math.ceil(view.root.getBoundingClientRect().height)));
+    const widthChanged = width !== size.width;
+    if (widthChanged || height !== size.height) {
+      await bridge.setPanelSize(width, height);
+      size = { width, height };
+      // 宽度变了说明换了皮肤。面板这会儿要是正显示着，它的左边不会动，看起来就偏到一边去了
+      if (widthChanged) await bridge.centerPanel();
+    }
+    const mask = await buildHitMask(container, width, height, skin.manifest.hitThreshold ?? 0.5);
+    await bridge.setHitMask(width, height, encodeRuns(mask));
   }
-  const mask = await buildHitMask(document.body, width, height, skin.manifest.hitThreshold ?? 0.5);
-  await bridge.setHitMask(width, height, encodeRuns(mask));
-}
 
-/** 内容或窗口大小变了之后调用。合并到下一帧再算，这期间不管变几次都只算一次 */
-function queueRelayout(): void {
-  if (relayoutQueued) return;
-  relayoutQueued = true;
-  requestAnimationFrame(() => {
-    relayoutQueued = false;
-    void relayout().catch((error: unknown) => console.warn(`重算窗口尺寸和命中掩码失败：${String(error)}`));
-  });
-}
+  /** 内容或窗口大小变了之后调用。合并到下一帧再算，这期间不管变几次都只算一次 */
+  function queueRelayout(): void {
+    if (relayoutQueued) return;
+    relayoutQueued = true;
+    requestAnimationFrame(() => {
+      relayoutQueued = false;
+      void relayout().catch((error: unknown) => console.warn(`重算窗口尺寸和命中掩码失败：${String(error)}`));
+    });
+  }
 
-async function warn(message: string): Promise<void> {
-  console.warn(message);
-  await bridge.log(message).catch(() => {});
+  async function warn(message: string): Promise<void> {
+    console.warn(message);
+    await bridge.log(message).catch(() => {});
+  }
+
+  function dispose(): void {
+    for (const stop of stops) stop();
+    stops.length = 0;
+    resizeObserver?.disconnect();
+    resizeObserver = null;
+    view?.unmount();
+    view = null;
+  }
+
+  return {
+    get launcher() {
+      return launcher;
+    },
+    get skin() {
+      return skin;
+    },
+    start,
+    useSkin,
+    relayout,
+    dispose,
+  };
 }
 
 function describe(error: unknown): string {
