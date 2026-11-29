@@ -23,5 +23,6 @@ dist-ssr
 *.sln
 *.sw?
 
-win-check
+win-check/bin
+win-check/obj
 win-smoke.txt

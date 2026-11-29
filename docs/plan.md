@@ -5,7 +5,7 @@ iAm 是一个自用的启动器（类似 uTools、Raycast），重点是**皮肤
 原理已经验证过，选型不再变：
 
 - 透明窗口做不规则轮廓、半透明、阴影、九宫格拉伸，在 macOS 和 Windows 上逐像素吻合。点击穿透用轮询切换“忽略鼠标事件”，可用。数据和踩过的坑见旁边的 `../tauri-irregular-edge/README.md`。
-- 启动器本体（[README](../README.md)）已经是一个能跑的闭环：皮肤引擎、命中掩码、快捷键、输入法切换、换肤、算式和网页搜索。只在 macOS 上跑过。
+- 启动器本体（[README](../README.md)）已经是一个能跑的闭环：皮肤引擎、命中掩码、快捷键、输入法切换、换肤、算式和网页搜索。macOS 和 Windows 上的冒烟测试都通过了。
 
 所以计划的主线是两条：
 
@@ -14,12 +14,13 @@ iAm 是一个自用的启动器（类似 uTools、Raycast），重点是**皮肤
 
 ## 进度
 
-2026-11-29：M0 做了一部分。
+2026-11-29：M0 接近完成。
 
 - 有了 `pnpm check`（类型检查加单元测试）。写测试时查出并修了命中掩码的一处错误：按矩形算圆角时量错了距离，见 README 的“异形图和点击穿透”。
-- Windows 的冒烟测试写好了（`scripts/windows-tool.cs`、`windows-backdrop.cs`、`windows-smoke.sh`）。两个工具在 Mac 上按 C# 5 和 .NET Framework 4.8 编译通过，脚本用假的工具在 Mac 上完整跑通过。
-- 还差：**在 Windows 上真跑一遍。** M0 的标准是“Windows 上的未知项都有实测的结论”，现在一条都还没有。
-- 还差：修了命中掩码之后，macOS 的冒烟测试要重跑一次。两套内置皮肤不经过改动的那段代码，预期不受影响。
+- **Windows 上的冒烟测试全绿**：Windows 11、150% 缩放，31 项通过（提交 `3cf23d7`）。焦点、失焦收起、再显示时闪不闪都有了实测的结论，见 README。
+- 还差：macOS 上的冒烟测试重跑一次（改名和修圆角之后没跑过）。
+- 还差：Windows 上 100% 和 200% 的缩放。
+- 还差：Windows 上用手试两件事。一是中文输入法下在面板里打字母会怎样（冒烟测试打字不经过输入法）；二是启动 iAm 时会不会抢走别的窗口的键盘焦点（冒烟测试的输出显示，应用刚启动、面板还藏着时它就已经是前台应用了）。
 
 ## 已定的决策
 
@@ -218,15 +219,15 @@ echo "$1" | trans -b
 
 | | macOS | Windows |
 | --- | --- | --- |
-| 异形和穿透 | 已验证，启动器的冒烟测试也过了 | 原理验证过，启动器本体没跑过 |
-| 收起后把前台还给原来的应用 | `app.hide()` | 没有对应的实现，实测后再决定怎么写 |
-| 输入法 | 切到英文键盘 | 没做 |
+| 异形和穿透 | 已验证，启动器的冒烟测试也过了 | 启动器的冒烟测试也过了（150% 缩放） |
+| 收起后把前台还给原来的应用 | `app.hide()` | 不用做：面板一收起，系统自己把前台还给原来的窗口（实测） |
+| 输入法 | 切到英文键盘 | 没做。实测唤出、收起时布局不变；用手打字的情况还没试 |
 | 应用索引 | Info.plist，`NSWorkspace` 的图标 | 开始菜单的 `.lnk`，`SHGetFileInfo` 的图标 |
 | 系统命令 | `osascript`、`pmset` 这些 | `rundll32` 这些 |
 | 剪贴板有没有变 | `NSPasteboard.changeCount` | `GetClipboardSequenceNumber` |
 | 文件搜索 | `mdfind` | 没有现成的 |
 | 毛玻璃 | `NSVisualEffectView` 加 `maskImage` | 实验性 |
-| 冒烟测试 | `scripts/macos-smoke.sh` | `scripts/windows-smoke.sh`：已经写好，还没在 Windows 上运行过 |
+| 冒烟测试 | `scripts/macos-smoke.sh` | `scripts/windows-smoke.cmd`（PowerShell 里启动）：31 项通过，只跑过 150% 缩放 |
 
 Linux 暂缓，但平台相关的代码现在就是分开写的（`panel.rs`、`input_source.rs`、`click_through.rs` 里都按系统条件编译），以后要加不用重构。
 
@@ -290,7 +291,8 @@ M0 里 Windows 的冒烟测试是这么移植的：`macos-tool.swift` 的子命�
 
 | 风险 | 对策 |
 | --- | --- |
-| Windows 上没跑过的部分 | M0 先排掉，不往后拖 |
+| Windows 上还没测的部分 | 100% 和 200% 的缩放；中文输入法下的实际输入。都只要用手试一下，M0 收尾之前做 |
+| Windows 上启动时抢走键盘焦点 | 冒烟测试的输出显示，面板还藏着的时候应用就已经是前台应用。先用手确认日常使用中会不会发生；会的话，隐藏期间让窗口不能被激活（`set_focusable(false)`），唤出时再打开 |
 | macOS 穿透的时间窗 | 见“点击穿透”。实验不成立就接受现状 |
 | 皮肤就是代码：模板里写 `<script>` 是会执行的 | 自用按信任处理。按现在的写法，应用自己的命令不受 capabilities 约束，皮肤能调到的只有 `open_url`、`copy_text`、`set_config`、`quit`。以后要分享皮肤，再用 `tauri_build` 的 `app_manifest` 给命令加权限，模板里禁掉 `<script>` |
 | 毛玻璃做不成 | spike 限时。做不成就停在半透明 PNG，现在的效果已经验证过 |
