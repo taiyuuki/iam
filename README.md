@@ -8,17 +8,26 @@
 能搜到的内容有：切换皮肤、算式（`12*34`）、网址、网页搜索（`g 关键词`、`b`、`gh`、`w`）。
 应用索引、插件、设置界面、皮肤编辑器都还没有。
 
-目前只在 macOS 上跑过。Windows 和 Linux 没有测。
+目前只在 macOS 上跑过。Windows 的冒烟测试已经写好，还没有在 Windows 上运行过；Linux 暂缓。
 
 ## 跑起来
 
 ```sh
 pnpm install
 pnpm tauri dev                              # 开发模式
-pnpm tauri build --debug --no-bundle        # 编一个不带安装包的版本
-scripts/macos-smoke.sh                      # 冒烟测试（要先编出上一行那个版本）
+pnpm exec tauri build --debug --no-bundle   # 编一个不带安装包的版本
+pnpm check                                  # 类型检查 + 单元测试
+scripts/macos-smoke.sh                      # macOS 上的冒烟测试（要先编出上面那个版本）
+scripts/windows-smoke.sh                    # Windows 上的冒烟测试，在 Git Bash 里跑（同样要先编）
 node scripts/gen-skin-images.mjs            # 重新生成皮肤用的异形图
 ```
+
+构建命令里的 `exec` 不能省：`package.json` 里有个叫 `tauri` 的脚本（内容是 `tauri dev`），
+写成 `pnpm tauri build` 会先匹配到它，结果是跑进了开发模式，而且不报错。
+
+Windows 的冒烟测试用的两个工具（`scripts/windows-tool.cs`、`scripts/windows-backdrop.cs`）用系统自带的 .NET Framework 编译，不用另装 SDK。
+不开 Windows 也能先检查它们能不能编译：`scripts/win-check/check.sh`。它需要 .NET SDK，按 C# 5 和 .NET Framework 4.8 编，
+和 Windows 上系统自带的 `csc` 是同一套限制，所以这里能过，那边基本也能过。
 
 ### 快捷键和配置
 
@@ -39,7 +48,8 @@ node scripts/gen-skin-images.mjs            # 重新生成皮肤用的异形图
 ### 输入法（只在 macOS 上）
 
 面板里要打的是命令、网址、算式。所以面板显示时会切到英文键盘，收起时切回原来的输入法。
-想让它别动输入法，设环境变量 `IAM_KEEP_INPUT_SOURCE=1`。Windows 上还没有做这件事。
+想让它别动输入法，设环境变量 `IAM_KEEP_INPUT_SOURCE=1`。Windows 上还没有做这件事；
+Windows 上的冒烟测试会把面板唤出、收起前后的输入法打印出来，只记录、不判定。
 
 ## 皮肤怎么写
 
@@ -95,7 +105,7 @@ skins/default/
   并会算出 `border-image` 那一行要写的数。
 - **点击区域要自己声明**：给画着轮廓的元素加 `data-hit`。
   - 元素设了 `border-image`：按图片的 alpha 逐像素判断，alpha ≥ `hitThreshold` 的地方才算面板（阴影是半透明的，会被穿透）。
-  - 没设：按元素自己的矩形算（圆角也算进去）。
+  - 没设：按元素自己的矩形算（圆角也算进去）。圆角比边还长时（比如 `border-radius: 999px` 的胶囊形）按 CSS 的规则缩小。
 - `<launcher-input>` 和每一条结果自带 `data-hit-always`，永远是实体。
 - 皮肤图四周要留透明边距给阴影，所以**内容区要让开边距和本体之外的部分**（比如尾巴）。
   内容叠不到图的可见部分上时，参见 `skins/split/main.css` 里 `.bar-content` 的做法：用负外边距抵消边框，
@@ -118,6 +128,7 @@ src/
     commands.ts    输入 -> 结果；现在有切换皮肤、网页搜索、算式、链接、退出
     calculator.ts  算式解析
     keyboard.ts    方向键、回车、Esc
+    *.test.ts      和源文件放在一起的单元测试（pnpm check）
   modules/         功能模块：LauncherInput.vue、ResultList.vue
 src-tauri/src/
   lib.rs           命令、全局快捷键注册
@@ -127,9 +138,15 @@ src-tauri/src/
   config.rs        配置文件
 scripts/
   gen-skin-images.mjs   生成皮肤图
-  macos-smoke.sh        冒烟测试
+  macos-smoke.sh        macOS 上的冒烟测试
   macos-tool.swift      测试用的工具：模拟按键、读窗口状态、合成点击、截屏
   macos-backdrop.swift  测试用的棋盘格窗口
+  windows-smoke.sh      Windows 上的冒烟测试，在 Git Bash 里跑
+  windows-tool.cs       和 macos-tool.swift 对应的工具，另外负责启动、结束进程
+  windows-backdrop.cs   和 macos-backdrop.swift 对应的棋盘格窗口
+  win-check/            不开 Windows 时，检查上面两个 .cs 能不能编译
+docs/
+  plan.md               开发计划
 verification/           最近一次冒烟测试的截图和输出
 ```
 
@@ -155,11 +172,25 @@ verification/           最近一次冒烟测试的截图和输出
 
 运行测试会移动鼠标、模拟键盘，期间不要操作。它会临时改配置文件里的皮肤，结束时恢复原样。
 
+Windows 上的 `scripts/windows-smoke.sh` 流程和检查项都一样，只有输入法的两项改成只记录、不判定。
+**它还没有在 Windows 上运行过。** 目前的状态是：两个工具在 Mac 上编译通过；脚本本身用一套假的工具在 Mac 上完整跑通过
+（控制流、输出的解析、坐标换算、清理都走了一遍），但 Windows 上的实际行为要等第一次运行才知道。
+
+## 单元测试
+
+`pnpm check` 先跑类型检查（`vue-tsc --noEmit`），再跑单元测试（vitest）。测试文件和源文件放在一起，测的都是不用开窗口就能验的纯函数：
+
+- 算式的识别和求值：先乘除后加减、乘方右结合、括号、一元负号；电话号码和小数不算。
+- 输入怎么变成结果：算式、网址、各个搜索引擎；按匹配的准确度排序；有输入时最多 8 条。
+- 命中掩码的几何部分：九宫格的逆映射、`border-image-slice` 和 `border-image-width` 的写法怎么解析、圆角矩形、游程编码。
+- 皮肤包：清单校验的每一种报错、资源路径的改写、加载失败的原因。另外会检查每套内置皮肤：清单合法、必填的模块都在、引用的图片都在。
+
 ## 已知的限制
 
-- **只在 macOS 上测过。** 输入法切换只有 macOS 的实现；Windows 上的焦点行为没有验证。
+- **应用只在 macOS 上跑过。** 输入法切换只有 macOS 的实现；Windows 上的焦点、失焦收起、输入法、再显示时闪不闪都还没有实测（冒烟测试已经写好，见上面）。
 - **皮肤只能打包在程序里**（`public/skins/`）。从外部目录加载皮肤还没有做。
 - **结果最多显示 8 条**，皮肤要保证放得下。超出 `maxHeight` 的部分会被裁掉。
+- **没有输入时结果不截断**：有输入时最多列 8 条，没有输入时把命令全部列出来。现在一共只有 3 条命令，不会出问题；皮肤多了以后会超出面板。留给 M2 的 `resultLimit`。
 - **点击穿透有一个十几毫秒的时间窗**：光标刚出轮廓就点击，点击会被面板的透明部分吃掉。原因和数据见 `../tauri-irregular-edge`。
 - **闪屏测试的精度有限**：每帧大约 12 毫秒，比这更短的闪可能漏掉。
 - Retina 屏幕、多显示器、不同缩放比例之间移动窗口，都没有测。

@@ -12,6 +12,15 @@ iAm 是一个自用的启动器（类似 uTools、Raycast），重点是**皮肤
 1. 把皮肤从“能换外观的机制”升级成一套稳定的**皮肤 API + 作者工具链**。这是差异化所在，最先做、做扎实。
 2. Windows 从一开始就和 macOS 同批：每个里程碑在两个平台上都要过冒烟测试。
 
+## 进度
+
+2026-11-29：M0 做了一部分。
+
+- 有了 `pnpm check`（类型检查加单元测试）。写测试时查出并修了命中掩码的一处错误：按矩形算圆角时量错了距离，见 README 的“异形图和点击穿透”。
+- Windows 的冒烟测试写好了（`scripts/windows-tool.cs`、`windows-backdrop.cs`、`windows-smoke.sh`）。两个工具在 Mac 上按 C# 5 和 .NET Framework 4.8 编译通过，脚本用假的工具在 Mac 上完整跑通过。
+- 还差：**在 Windows 上真跑一遍。** M0 的标准是“Windows 上的未知项都有实测的结论”，现在一条都还没有。
+- 还差：修了命中掩码之后，macOS 的冒烟测试要重跑一次。两套内置皮肤不经过改动的那段代码，预期不受影响。
+
 ## 已定的决策
 
 | | 决定 |
@@ -217,7 +226,7 @@ echo "$1" | trans -b
 | 剪贴板有没有变 | `NSPasteboard.changeCount` | `GetClipboardSequenceNumber` |
 | 文件搜索 | `mdfind` | 没有现成的 |
 | 毛玻璃 | `NSVisualEffectView` 加 `maskImage` | 实验性 |
-| 冒烟测试 | `scripts/macos-smoke.sh` | M0 从 `tauri-irregular-edge` 移植 |
+| 冒烟测试 | `scripts/macos-smoke.sh` | `scripts/windows-smoke.sh`：已经写好，还没在 Windows 上运行过 |
 
 Linux 暂缓，但平台相关的代码现在就是分开写的（`panel.rs`、`input_source.rs`、`click_through.rs` 里都按系统条件编译），以后要加不用重构。
 
@@ -256,7 +265,7 @@ scripts/       形状生成器的命令行、两个平台的冒烟测试和它�
 
 M1 排在 M2 前面：皮肤 API 得先定下来，否则应用图标、结果类型这些字段加进去时，皮肤要跟着返工。
 
-M0 里 Windows 的冒烟测试这么移植：`macos-tool.swift` 的子命令用 C# 再写一遍，截屏和模拟鼠标的部分可以借用 `tauri-irregular-edge/scripts/probe.cs`；`macos-smoke.sh` 的流程改成两个平台通用。
+M0 里 Windows 的冒烟测试是这么移植的：`macos-tool.swift` 的子命令用 C# 再写了一遍（`scripts/windows-tool.cs`），截屏、模拟鼠标、启动和结束进程的部分搬的是 `tauri-irregular-edge/scripts/probe.cs` 里已经验证过的代码。两个平台先各有一个脚本（`macos-smoke.sh`、`windows-smoke.sh`），都跑绿之后再合并成一个。在 Mac 上改了 Windows 的工具，用 `scripts/win-check/check.sh` 检查能不能编译。
 
 ## 皮肤编辑器（M5，暂缓）
 

@@ -1,7 +1,7 @@
 #!/bin/sh
 # macOS 上的冒烟测试：真的把启动器跑起来，从进程外面模拟按键和点击，检查它的反应。
 #
-# 用法：pnpm tauri build --debug --no-bundle && scripts/macos-smoke.sh
+# 用法：pnpm exec tauri build --debug --no-bundle && scripts/macos-smoke.sh
 #
 # 运行时会启动面板应用和一个棋盘格窗口（摆在面板正后方，用来确认点击有没有穿透），
 # 并且会移动鼠标、模拟键盘。期间不要动鼠标键盘。需要 Xcode（编译小工具）、
@@ -22,7 +22,7 @@ BACKDROP_LOG=$OUT/backdrop.log  # 棋盘格窗口的输出
 CONFIG="$HOME/Library/Application Support/com.taiyuuki.iam/config.json"
 CONFIG_BACKUP=$BUILD/config.backup.json
 
-[ -x "$APP" ] || { echo "先编译：pnpm tauri build --debug --no-bundle"; exit 1; }
+[ -x "$APP" ] || { echo "先编译：pnpm exec tauri build --debug --no-bundle"; exit 1; }
 mkdir -p "$BUILD" "$OUT"
 
 # 按 macOS 13 作为目标编译，不用管新系统上被标成弃用的截屏接口

@@ -53,6 +53,11 @@ const REQUIRED_MODULES = [
   { tag: "<result-list>", pattern: /<result-list[\s/>]/i },
 ];
 
+/** 模板里缺的那个必填模块；都放了就返回 null */
+export function missingModule(template: string): string | null {
+  return REQUIRED_MODULES.find((module) => !module.pattern.test(template))?.tag ?? null;
+}
+
 async function fetchText(url: string): Promise<string> {
   const response = await fetch(url);
   if (!response.ok) throw new Error(`${url}：HTTP ${response.status}`);
@@ -63,7 +68,7 @@ function describe(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-function validate(raw: unknown, name: string): SkinManifest {
+export function validate(raw: unknown, name: string): SkinManifest {
   // 写成函数声明，TypeScript 才知道调用它之后后面的代码不会执行
   function fail(why: string): never {
     throw new Error(`皮肤 ${name} 的 skin.json 不对：${why}`);
@@ -130,9 +135,8 @@ export async function loadSkin(name: string): Promise<Skin> {
     fetchText(base + manifest.surfaces.main.template),
     fetchText(base + manifest.surfaces.main.style),
   ]);
-  for (const module of REQUIRED_MODULES) {
-    if (!module.pattern.test(template)) throw new Error(`皮肤 ${name} 的模板里没有 ${module.tag}`);
-  }
+  const missing = missingModule(template);
+  if (missing) throw new Error(`皮肤 ${name} 的模板里没有 ${missing}`);
 
   return { name, title: manifest.title, manifest, template: rewriteAssets(template, base), css: rewriteAssets(css, base) };
 }
@@ -141,7 +145,7 @@ export async function loadSkin(name: string): Promise<Skin> {
  * 模板和样式最后是拼进主页面的，所以皮肤里写的相对路径（url(assets/x.png)、src="assets/x.png"）
  * 要改成相对皮肤目录的绝对路径。data:、http(s): 和以 / 开头的路径原样保留。
  */
-function rewriteAssets(text: string, base: string): string {
+export function rewriteAssets(text: string, base: string): string {
   const isExternal = (path: string) => /^(data:|https?:|#|\/)/.test(path);
   const prefixed = (path: string, quote: string) => (isExternal(path) ? `${quote}${path}${quote}` : `${quote}${base}${path}${quote}`);
 

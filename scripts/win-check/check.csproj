@@ -1,0 +1,25 @@
+<!-- 只在没有 Windows 的机器上用来检查两个 Windows 工具能不能编译（scripts/windows-tool.cs、scripts/windows-backdrop.cs）。
+     由 scripts/win-check/check.sh 调用，不要直接用 Visual Studio 打开。
+     面向 .NET Framework 4.8、语言版本限定成 C# 5：Windows 上系统自带的 csc 就是这两样，所以这里能过，那边基本也能过。
+     真正的编译在 Windows 上由 scripts/windows-smoke.sh 做，不用这个文件。 -->
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net48</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <LangVersion>5</LangVersion>
+    <!-- 编译哪个文件、产物叫什么，由 check.sh 传进来 -->
+    <Source Condition=" '$(Source)' == '' ">windows-tool.cs</Source>
+    <AssemblyName Condition=" '$(AssemblyName)' == '' ">check</AssemblyName>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
+    <GenerateTargetFrameworkAttribute>false</GenerateTargetFrameworkAttribute>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- WinForms 和 Drawing 在 .NET Framework 里有，但这个 SDK 不会自动引用 -->
+    <Reference Include="System.Windows.Forms" />
+    <Reference Include="System.Drawing" />
+  </ItemGroup>
+  <ItemGroup>
+    <Compile Include="../$(Source)" />
+  </ItemGroup>
+</Project>

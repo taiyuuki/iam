@@ -93,8 +93,10 @@ function sides(text: string, parse: (part: string, index: number) => number): Si
   return [parse(top, 0), parse(right, 1), parse(bottom, 2), parse(left, 3)];
 }
 
+// 下面几个函数导出来只是为了能单测
+
 /** border-image-slice：图片像素数。写成百分数时按图片的宽高换算 */
-function slices(text: string, image: ImageData): Sides {
+export function slices(text: string, image: ImageData): Sides {
   return sides(
     text.replace(/\bfill\b/, ""),
     (part, index) => lengthInPx(part, index % 2 === 0 ? image.height : image.width),
@@ -103,7 +105,7 @@ function slices(text: string, image: ImageData): Sides {
 
 /** border-image-width：CSS 像素。
  *  写成 px 就是这个数；写成 auto 或者纯数字，按“1 个图片像素等于 1 个 CSS 像素”算（数字是倍数）；百分数按元素的宽高算 */
-function bands(text: string, slice: Sides, box: DOMRect): Sides {
+export function bands(text: string, slice: Sides, box: DOMRect): Sides {
   return sides(text, (part, index) => {
     if (part === "auto") return slice[index];
     if (part.endsWith("%")) return lengthInPx(part, index % 2 === 0 ? box.height : box.width);
@@ -123,7 +125,7 @@ function lengthInPx(text: string, whole: number): number {
  * 九宫格的逆映射：元素上的某个位置 -> 图片上的像素。
  * 上下两条固定带和左右两条固定带保持原样，中间那块被拉伸或者压缩。
  */
-function toImagePixel(position: number, size: number, leadBand: number, trailBand: number, leadSlice: number, trailSlice: number, imageSize: number): number {
+export function toImagePixel(position: number, size: number, leadBand: number, trailBand: number, leadSlice: number, trailSlice: number, imageSize: number): number {
   if (position < leadBand) return leadBand > 0 ? Math.floor((position / leadBand) * leadSlice) : 0;
   if (position < size - trailBand) {
     const middleBand = size - leadBand - trailBand;
@@ -179,17 +181,27 @@ function forEachPixel(rect: DOMRect, width: number, height: number, visit: (x: n
 }
 
 /** 点在不在圆角矩形里：四个角各去掉圆弧外面的一小块 */
-function insideRounded(left: number, top: number, width: number, height: number, [topLeft, topRight, bottomRight, bottomLeft]: Sides): boolean {
+export function insideRounded(left: number, top: number, width: number, height: number, [topLeft, topRight, bottomRight, bottomLeft]: Sides): boolean {
+  // 相邻两个圆角加起来超过边长时，按 CSS 的规则把它们按比例缩小（border-radius: 999px 会变成胶囊形）
+  const shrink = Math.min(
+    1,
+    width / (topLeft + topRight),
+    height / (topRight + bottomRight),
+    width / (bottomRight + bottomLeft),
+    height / (bottomLeft + topLeft),
+  );
+  // 每个角：半径，圆心的 x，圆心的 y
   const corners: Array<[number, number, number]> = [
-    [topLeft, 0, 0],
-    [topRight, width, 0],
-    [bottomRight, width, height],
-    [bottomLeft, 0, height],
+    [topLeft * shrink, topLeft * shrink, topLeft * shrink],
+    [topRight * shrink, width - topRight * shrink, topRight * shrink],
+    [bottomRight * shrink, width - bottomRight * shrink, height - bottomRight * shrink],
+    [bottomLeft * shrink, bottomLeft * shrink, height - bottomLeft * shrink],
   ];
   for (const [radius, centerX, centerY] of corners) {
     if (radius <= 0) continue;
     const dx = left - centerX;
     const dy = top - centerY;
+    // 落在角落那个 radius×radius 的小方块里、又在圆弧之外
     if (Math.abs(dx) < radius && Math.abs(dy) < radius && dx * dx + dy * dy > radius * radius) return false;
   }
   return true;
