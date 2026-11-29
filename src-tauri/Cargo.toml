@@ -24,6 +24,10 @@ tauri-plugin-clipboard-manager = "2"
 tauri-plugin-global-shortcut = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# 读外部皮肤的时候把图片这些文件编码成 base64 交给前端
+base64 = "0.22"
+# 开发皮肤时盯着皮肤目录，文件一改就重新加载（pnpm skin dev）
+notify = "8"
 
 # macOS 上唤出面板之前，要先把上次隐藏时藏起来的应用放出来，Tauri 没有这个接口；
 # 唤出之后还要把输入法切到英文键盘，用的是系统的 TIS 接口

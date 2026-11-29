@@ -20,11 +20,29 @@ export interface PanelPlacement {
   topRatio: number;
 }
 
+/** 外部皮肤目录里的一套皮肤，目录名就是皮肤名 */
+export interface ExternalSkinInfo {
+  name: string;
+  dir: string;
+}
+
+/** 读进来的一套外部皮肤。path 是相对皮肤目录的路径，data 是文件内容的 base64 */
+export interface SkinFiles {
+  name: string;
+  dir: string;
+  files: Array<{ path: string; data: string }>;
+}
+
 export interface Bridge {
   log(message: string): Promise<void>;
   getHotkey(): Promise<string>;
   getConfig(): Promise<LauncherConfig>;
   setSkin(name: string): Promise<void>;
+
+  /** 外部皮肤：放在程序之外的目录里，由 Rust 读进来（见 src-tauri/src/skins.rs） */
+  listExternalSkins(): Promise<ExternalSkinInfo[]>;
+  readExternalSkinManifest(name: string): Promise<string>;
+  readExternalSkin(name: string): Promise<SkinFiles>;
 
   /** 皮肤加载之后告诉 Rust 这套皮肤想怎么摆。之后每次唤出面板都按它来 */
   setPanelPlacement(placement: PanelPlacement): Promise<void>;
@@ -41,6 +59,8 @@ export interface Bridge {
   /** 面板被唤出。at 是 Rust 侧按下快捷键的时刻（Unix 时间毫秒），用来量“从按键到画面更新”要多久 */
   onShow(handler: (at: number) => void): Promise<UnlistenFn>;
   onHide(handler: () => void): Promise<UnlistenFn>;
+  /** 开发皮肤时（pnpm skin dev），这套皮肤的文件被改了。参数是皮肤名 */
+  onSkinChanged(handler: (name: string) => void): Promise<UnlistenFn>;
 }
 
 /** 真的那一个：走 Tauri 的 invoke 和事件 */
@@ -50,6 +70,10 @@ export function createTauriBridge(): Bridge {
     getHotkey: () => invoke<string>("get_hotkey"),
     getConfig: () => invoke<LauncherConfig>("get_config"),
     setSkin: (name) => invoke<void>("set_skin", { name }),
+
+    listExternalSkins: () => invoke<ExternalSkinInfo[]>("list_external_skins"),
+    readExternalSkinManifest: (name) => invoke<string>("read_external_skin_manifest", { name }),
+    readExternalSkin: (name) => invoke<SkinFiles>("read_external_skin", { name }),
 
     setPanelPlacement: ({ placement, topRatio }) => invoke<void>("set_panel_placement", { placement, topRatio }),
     setPanelSize: (width, height) => invoke<void>("set_panel_size", { width, height }),
@@ -63,5 +87,6 @@ export function createTauriBridge(): Bridge {
 
     onShow: (handler) => listen<{ at: number }>("launcher-show", (event) => handler(event.payload.at)),
     onHide: (handler) => listen("launcher-hide", () => handler()),
+    onSkinChanged: (handler) => listen<string>("skin-changed", (event) => handler(event.payload)),
   };
 }

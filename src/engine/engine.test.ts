@@ -8,9 +8,9 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { nextTick } from "vue";
-import type { Bridge, LauncherConfig } from "./bridge";
+import type { Bridge, LauncherConfig, SkinFiles } from "./bridge";
 import { createEngine, type Engine } from "./index";
-import { ENGINE_VERSION } from "./skin";
+import { decodeBase64, ENGINE_VERSION } from "./skin";
 
 const MANIFEST = {
   title: "演示",
@@ -50,15 +50,32 @@ function serve(files: Record<string, string>) {
   );
 }
 
-/** 假的 bridge：每次调用记一行，方便断言“引擎让 Rust 做了什么” */
-function fakeBridge(config: LauncherConfig) {
+/**
+ * 假的 bridge：每次调用记一行，方便断言“引擎让 Rust 做了什么”。
+ * external 是 Rust 那边手上的外部皮肤：皮肤名 -> 文件（内容是 base64）
+ */
+function fakeBridge(config: LauncherConfig, external: Record<string, SkinFiles["files"]> = {}) {
   const calls: string[] = [];
-  const handlers = { show: (_at: number) => {}, hide: () => {} };
+  const handlers: { show: (_at: number) => void; hide: () => void; skinChanged: (_name: string) => void } = {
+    show: () => {},
+    hide: () => {},
+       skinChanged: () => {},
+  };
   const bridge: Bridge = {
     log: async (message) => void calls.push(`log: ${message}`),
     getHotkey: async () => "Alt+Space",
     getConfig: async () => config,
     setSkin: async (name) => void calls.push(`setSkin: ${name}`),
+    listExternalSkins: async () => Object.keys(external).map((name) => ({ name, dir: `/skins/${name}` })),
+    readExternalSkinManifest: async (name) => {
+      const manifest = external[name]?.find((file) => file.path === "skin.json");
+      if (!manifest) throw new Error(`外部皮肤里没有 ${name}`);
+      return new TextDecoder().decode(decodeBase64(manifest.data));
+    },
+    readExternalSkin: async (name) => {
+      if (!external[name]) throw new Error(`外部皮肤里没有 ${name}`);
+      return { name, dir: `/skins/${name}`, files: external[name] };
+    },
     setPanelPlacement: async ({ placement, topRatio }) => void calls.push(`setPanelPlacement: ${placement} ${topRatio}`),
     setPanelSize: async (width, height) => void calls.push(`setPanelSize: ${width}x${height}`),
     centerPanel: async () => void calls.push("centerPanel"),
@@ -75,8 +92,19 @@ function fakeBridge(config: LauncherConfig) {
       handlers.hide = handler;
       return () => {};
     },
+    onSkinChanged: async (handler) => {
+      handlers.skinChanged = handler;
+      return () => {};
+    },
   };
-  return { bridge, calls, show: () => handlers.show(Date.now()), hide: () => handlers.hide() };
+  return {
+    bridge,
+    calls,
+    show: () => handlers.show(Date.now()),
+    hide: () => handlers.hide(),
+    /** Rust 那边发现一套皮肤的文件被改了 */
+    skinChanged: (name: string) => handlers.skinChanged(name),
+  };
 }
 
 /** 等手头的异步操作都做完 */
@@ -85,12 +113,16 @@ const flush = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 let engine: Engine | null = null;
 let container: HTMLElement;
 
-/** 起一个引擎：默认有 default、demo、wide 三套皮肤（按这个顺序列出来），配置里用的是 demo */
-async function start(config: LauncherConfig = { skin: "demo" }, files: Record<string, string> = skin("demo")) {
+/** 起一个引擎：默认有 default、demo、wide 三套内置皮肤（按这个顺序列出来），配置里用的是 demo */
+async function start(
+  config: LauncherConfig = { skin: "demo" },
+  files: Record<string, string> = skin("demo"),
+  external: Record<string, SkinFiles["files"]> = {},
+) {
   serve({ ...skin("default"), ...files, ...skin("wide", { width: 640 }) });
   container = document.createElement("div");
   document.body.append(container);
-  const fake = fakeBridge(config);
+  const fake = fakeBridge(config, external);
   engine = createEngine({ container, bridge: fake.bridge });
   await engine.start();
   await flush();
@@ -443,5 +475,106 @@ describe("engine", () => {
     vi.stubGlobal("navigator", { platform: "Win32", userAgent: "" });
     await start();
     expect(current().launcher.platform).toBe("windows");
+  });
+
+  it("外部皮肤：能挂上，引用的图片是 blob 地址，换走之后释放", async () => {
+    const base64 = (text: string) => btoa(String.fromCharCode(...new TextEncoder().encode(text)));
+    const external = {
+      hello: [
+        { path: "skin.json", data: base64(JSON.stringify({ ...MANIFEST, name: "hello", title: "你好" })) },
+        { path: "main.html", data: base64('<div class="panel" data-hit><img class="logo" src="logo.svg" alt="" /><launcher-input /><result-list /></div>') },
+        { path: "main.css", data: base64(".panel .logo { width: 20px; }") },
+        { path: "logo.svg", data: base64("<svg/>") },
+      ],
+    };
+    const create = vi.spyOn(URL, "createObjectURL");
+    const revoke = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+    const fake = await start({ skin: "hello" }, skin("demo"), external);
+
+    expect(container.querySelector("img.logo")?.getAttribute("src")).toBe(create.mock.results[0].value);
+    // 外部皮肤也出现在“切换皮肤”的命令里
+    expect(titles()).toEqual(["切换皮肤：default", "切换皮肤：demo", "切换皮肤：wide", "切换皮肤：你好", "退出 iAm"]);
+    expect(fake.calls).toContain("setSkin: hello");
+
+    await current().useSkin("demo");
+    expect(container.querySelector("img.logo")).toBeNull();
+    expect(revoke).toHaveBeenCalledWith(create.mock.results[0].value);
+  });
+
+  it("外部皮肤挂不上：一样退回内置的默认皮肤，它读进来的资源也放掉", async () => {
+    const base64 = (text: string) => btoa(String.fromCharCode(...new TextEncoder().encode(text)));
+    const revoke = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+    const fake = await start(
+      { skin: "broken" },
+      skin("demo"),
+      {
+        broken: [
+          { path: "skin.json", data: base64(JSON.stringify({ ...MANIFEST, name: "broken" })) },
+          { path: "main.html", data: base64("<div><launcher-input /><result-list />{{ a + }}</div>") },
+          { path: "main.css", data: base64(".panel {}") },
+          { path: "logo.svg", data: base64("<svg/>") },
+        ],
+      },
+    );
+    expect(mark()).toBe("default");
+    expect(fake.calls.some((call) => call.startsWith("log: 皮肤 broken 用不了："))).toBe(true);
+    expect(revoke).toHaveBeenCalledTimes(1);
+  });
+
+  describe("热重载", () => {
+    /** 把磁盘上的文件换成另一套内容 */
+    const filesOnDisk = (demo: Record<string, string>) => serve({ ...skin("default"), ...demo, ...skin("wide", { width: 640 }) });
+
+    it("正在用的皮肤变了就重新读进来挂上，输入和选中的那一项留着", async () => {
+      const fake = await start();
+      fake.show();
+      type("skin");
+      await nextTick();
+      press("ArrowDown");
+      await nextTick();
+      expect(current().launcher.selectedIndex).toBe(1);
+
+      filesOnDisk(skin("demo", { template: template("demo-v2") }));
+      fake.skinChanged("demo");
+      await flush();
+
+      expect(mark()).toBe("demo-v2");
+      expect(current().launcher.query).toBe("skin");
+      expect(current().launcher.selectedIndex).toBe(1);
+      expect(fake.calls.some((call) => call.startsWith("log: reload：皮肤 demo 用了"))).toBe(true);
+    });
+
+    it("别的皮肤变了不管", async () => {
+      const fake = await start();
+      filesOnDisk(skin("demo", { template: template("demo-v2") }));
+      fake.skinChanged("wide");
+      await flush();
+      expect(mark()).toBe("demo");
+      expect(fake.calls.some((call) => call.startsWith("log: reload"))).toBe(false);
+    });
+
+    it("改到一半的模板挂不上：面板还是原来那套，改好了再换", async () => {
+      const fake = await start();
+      filesOnDisk(skin("demo", { template: "<div><launcher-input /><result-list />{{ a + }}</div>" }));
+      fake.skinChanged("demo");
+      await flush();
+      expect(mark()).toBe("demo");
+      expect(container.children).toHaveLength(1);
+      expect(fake.calls.some((call) => call.startsWith("log: 皮肤 demo 重新加载不了："))).toBe(true);
+
+      filesOnDisk(skin("demo", { template: template("demo-v3") }));
+      fake.skinChanged("demo");
+      await flush();
+      expect(mark()).toBe("demo-v3");
+    });
+
+    it("清单写坏了：读不进来，原来那套还挂着", async () => {
+      const fake = await start();
+      filesOnDisk(skin("demo", { manifest: { ...MANIFEST, engine: 99 } }));
+      fake.skinChanged("demo");
+      await flush();
+      expect(mark()).toBe("demo");
+      expect(fake.calls.some((call) => call.includes("重新加载不了"))).toBe(true);
+    });
   });
 });

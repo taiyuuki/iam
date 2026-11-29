@@ -9,6 +9,7 @@ mod config;
 #[cfg(target_os = "macos")]
 mod input_source;
 mod panel;
+mod skins;
 
 use std::sync::{LazyLock, Mutex};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
@@ -28,11 +29,17 @@ fn log(message: String) {
 
 fn log_line(message: &str) {
     let unix_ms = unix_ms();
-    println!("[ui] t=+{:>8.1}ms unix={unix_ms} {message}", START.elapsed().as_secs_f64() * 1000.0);
+    println!(
+        "[ui] t=+{:>8.1}ms unix={unix_ms} {message}",
+        START.elapsed().as_secs_f64() * 1000.0
+    );
 }
 
 fn unix_ms() -> u128 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0)
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0)
 }
 
 struct Hotkey(String);
@@ -66,12 +73,16 @@ fn open_url(app: tauri::AppHandle, url: String) -> Result<(), String> {
     if !url.starts_with("https://") && !url.starts_with("http://") {
         return Err("只打开 http 和 https 链接".into());
     }
-    app.opener().open_url(url, None::<&str>).map_err(|error| error.to_string())
+    app.opener()
+        .open_url(url, None::<&str>)
+        .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
 fn copy_text(app: tauri::AppHandle, text: String) -> Result<(), String> {
-    app.clipboard().write_text(text).map_err(|error| error.to_string())
+    app.clipboard()
+        .write_text(text)
+        .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
@@ -105,6 +116,9 @@ pub fn run() {
             config::get_config,
             config::set_skin,
             config::set_skin_setting,
+            skins::list_external_skins,
+            skins::read_external_skin,
+            skins::read_external_skin_manifest,
             set_panel_size,
             panel::set_panel_placement,
             center_panel,
@@ -153,6 +167,18 @@ pub fn run() {
                 // 它和 `pnpm exec tauri build` 写的是同一个文件，冒烟测试靠这一行认出它
                 log_line("开发模式：前端从 Vite 开发服务器加载。冒烟测试要用 pnpm exec tauri build --debug --no-bundle 编出来的版本");
             }
+            // 正在开发皮肤（pnpm skin dev <名字>）：盯着皮肤目录，文件一改就让前端重新加载；打开 devtools
+            if let Some(name) = skins::dev_skin() {
+                match skins::watch(app.handle(), &name) {
+                    Ok(()) => log_line(&format!("皮肤开发：盯着皮肤 {name}，文件一改就重新加载；面板不随失焦收起")),
+                    Err(error) => log_line(&format!("皮肤开发：{error}，热重载用不了")),
+                }
+                // 脚本里用的时候（比如自动验证）不想弹出 devtools 的窗口，设 IAM_NO_DEVTOOLS
+                if std::env::var_os("IAM_NO_DEVTOOLS").is_none()
+                    && let Some(window) = app.get_webview_window("main") {
+                        window.open_devtools();
+                    }
+            }
             log_line(&format!(
                 "ready：快捷键 {hotkey_text}，配置文件 {}",
                 config::path(app.handle()).unwrap_or_default().display()
@@ -165,7 +191,10 @@ pub fn run() {
 
 /// 启动失败：把原因打出来，再退出
 fn startup_failed(app: &tauri::App, reason: &str) -> Result<(), Box<dyn std::error::Error>> {
-    log_line(&format!("启动失败：{reason}。配置文件在 {}", config::path(app.handle()).unwrap_or_default().display()));
+    log_line(&format!(
+        "启动失败：{reason}。配置文件在 {}",
+        config::path(app.handle()).unwrap_or_default().display()
+    ));
     app.handle().exit(1);
     Ok(())
 }

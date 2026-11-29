@@ -9,6 +9,7 @@
  */
 
 import { DEFAULT_RESULT_LIMIT } from "../launcher/commands";
+import type { ExternalSkinInfo, SkinFiles } from "./bridge";
 
 export const ENGINE_VERSION = 1;
 export const DEFAULT_SKIN = "default";
@@ -93,6 +94,8 @@ export interface Skin {
   manifest: SkinManifest;
   template: string;
   css: string;
+  /** 不再用这套皮肤的时候调：释放它占着的东西。外部皮肤的图片是 blob URL，不释放就一直留在内存里 */
+  dispose?: () => void;
 }
 
 /** 模板里必须放的功能模块：没有它们，面板就没法输入、没法选结果 */
@@ -229,19 +232,23 @@ export function resolveSettings(settings: SkinSetting[], values?: unknown): Reco
   return resolved;
 }
 
-export async function loadManifest(name: string): Promise<SkinManifest> {
+/** 内置皮肤的名字，写在 skins/index.json 里 */
+async function builtinNames(): Promise<string[]> {
+  const names: unknown = JSON.parse(await fetchText(`${SKINS_URL}index.json`));
+  if (!Array.isArray(names)) throw new Error("skins/index.json 应该是皮肤名字的数组");
+  return names.filter((name): name is string => typeof name === "string");
+}
+
+async function loadBuiltinManifest(name: string): Promise<SkinManifest> {
   return validate(JSON.parse(await fetchText(`${SKINS_URL}${name}/skin.json`)), name);
 }
 
-/** 所有可用的皮肤。内置的默认皮肤排在最前面 */
-export async function listSkins(): Promise<SkinManifest[]> {
-  const names: unknown = JSON.parse(await fetchText(`${SKINS_URL}index.json`));
-  if (!Array.isArray(names)) throw new Error("skins/index.json 应该是皮肤名字的数组");
-
+/** 程序内置的皮肤。清单读不了的跳过，默认皮肤排在最前面 */
+export async function listBuiltinSkins(): Promise<SkinManifest[]> {
   const manifests = await Promise.all(
-    names.filter((name): name is string => typeof name === "string").map(async (name) => {
+    (await builtinNames()).map(async (name) => {
       try {
-        return await loadManifest(name);
+        return await loadBuiltinManifest(name);
       } catch (error) {
         console.warn(`皮肤 ${name} 用不了：${describe(error)}`);
         return null;
@@ -253,9 +260,9 @@ export async function listSkins(): Promise<SkinManifest[]> {
     .sort((a, b) => Number(b.name === DEFAULT_SKIN) - Number(a.name === DEFAULT_SKIN));
 }
 
-/** 把皮肤读进来：清单、模板、样式。模板语法对不对要等渲染的时候才知道 */
-export async function loadSkin(name: string): Promise<Skin> {
-  const manifest = await loadManifest(name);
+/** 把一套内置皮肤读进来：清单、模板、样式。模板语法对不对要等渲染的时候才知道 */
+export async function loadBuiltinSkin(name: string): Promise<Skin> {
+  const manifest = await loadBuiltinManifest(name);
   const base = `${SKINS_URL}${name}/`;
 
   const [template, css] = await Promise.all([
@@ -270,17 +277,178 @@ export async function loadSkin(name: string): Promise<Skin> {
 
 /**
  * 模板和样式最后是拼进主页面的，所以皮肤里写的相对路径（url(assets/x.png)、src="assets/x.png"）
- * 要改成相对皮肤目录的绝对路径。data:、http(s): 和以 / 开头的路径原样保留。
+ * 要改成能直接用的地址。data:、http(s): 和以 / 开头的路径原样保留。
+ *
+ * 第二个参数是字符串时，把它接在相对路径的前面（内置皮肤：相对皮肤目录的绝对路径）；
+ * 是函数时，由它把相对路径变成地址（外部皮肤：查表换成 blob URL，查不到的原样返回）。
  */
-export function rewriteAssets(text: string, base: string): string {
+export function rewriteAssets(text: string, base: string | ((path: string) => string)): string {
+  const resolve = typeof base === "string" ? (path: string) => base + path : base;
   const isExternal = (path: string) => /^(data:|https?:|#|\/)/.test(path);
-  const prefixed = (path: string, quote: string) => (isExternal(path) ? `${quote}${path}${quote}` : `${quote}${base}${path}${quote}`);
+  const prefixed = (path: string, quote: string) => (isExternal(path) ? `${quote}${path}${quote}` : `${quote}${resolve(path)}${quote}`);
 
   return text
     .replace(/url\(\s*(['"]?)([^'")]+)\1\s*\)/g, (_match, quote: string, path: string) => `url(${prefixed(path.trim(), quote)})`)
     .replace(/(?<![:@\w-])(src|href)(\s*=\s*)(['"])([^'"]+)\3/g, (match, attribute: string, equals: string, quote: string, path: string) =>
       isExternal(path) ? match : `${attribute}${equals}${prefixed(path, quote)}`,
     );
+}
+
+// ---- 外部皮肤 ----
+
+/** 读外部皮肤要用的几个 bridge 方法 */
+export interface ExternalSkinReader {
+  listExternalSkins(): Promise<ExternalSkinInfo[]>;
+  readExternalSkinManifest(name: string): Promise<string>;
+  readExternalSkin(name: string): Promise<SkinFiles>;
+}
+
+/** 皮肤从哪里来。内置的在程序的资源里；外部的在用户自己的目录里，由 Rust 读进来 */
+export interface SkinSource {
+  /** 所有能用的皮肤。内置的默认皮肤排在最前面；外部皮肤和内置的重名时不用它（内置的 default 是兜底，不能被覆盖坏） */
+  listSkins(): Promise<SkinManifest[]>;
+  /** 读一套皮肤：清单、模板、样式，资源路径已经改好。读不到就抛出异常 */
+  loadSkin(name: string): Promise<Skin>;
+  /** 不再用一套皮肤的时候调 */
+  release(skin: Skin): void;
+}
+
+/** 这些扩展名的文件当作资源，各变成一个 blob URL，浏览器要用的时候自己去取。不在这里面的当作文字 */
+const MIME: Record<string, string> = {
+  png: "image/png",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  gif: "image/gif",
+  webp: "image/webp",
+  avif: "image/avif",
+  bmp: "image/bmp",
+  ico: "image/x-icon",
+  svg: "image/svg+xml",
+  woff: "font/woff",
+  woff2: "font/woff2",
+  ttf: "font/ttf",
+  otf: "font/otf",
+  mp3: "audio/mpeg",
+  wav: "audio/wav",
+  ogg: "audio/ogg",
+  webm: "video/webm",
+  mp4: "video/mp4",
+};
+
+function mimeOf(path: string): string | undefined {
+  const dot = path.lastIndexOf(".");
+  return dot < 0 ? undefined : MIME[path.slice(dot + 1).toLowerCase()];
+}
+
+/** 相对路径的写法统一一下：去掉开头的 ./ */
+function normalize(path: string): string {
+  return path.replace(/^\.\//, "");
+}
+
+/** base64 还原成字节 */
+export function decodeBase64(data: string): Uint8Array<ArrayBuffer> {
+  const binary = atob(data);
+  const bytes = new Uint8Array(binary.length);
+  for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index);
+  return bytes;
+}
+
+/** 列出外部皮肤。列不出来（比如 Rust 那边报错）就当没有；清单不合法的跳过 */
+async function listExternal(bridge: ExternalSkinReader): Promise<SkinManifest[]> {
+  let infos: ExternalSkinInfo[] = [];
+  try {
+    infos = await bridge.listExternalSkins();
+  } catch (error) {
+    console.warn(`列不出外部皮肤：${describe(error)}`);
+    return [];
+  }
+  const manifests = await Promise.all(
+    infos.map(async ({ name }) => {
+      try {
+        return validate(JSON.parse(await bridge.readExternalSkinManifest(name)), name);
+      } catch (error) {
+        console.warn(`外部皮肤 ${name} 用不了：${describe(error)}`);
+        return null;
+      }
+    }),
+  );
+  return manifests.filter((manifest): manifest is SkinManifest => manifest !== null);
+}
+
+/** 把一套外部皮肤读进来。模板和样式里引用资源的地方，改成资源的 blob URL */
+async function loadExternal(info: ExternalSkinInfo, bridge: ExternalSkinReader): Promise<Skin> {
+  const { name } = info;
+  const { files } = await bridge.readExternalSkin(name);
+  const urls: string[] = [];
+  // 用完要释放：blob URL 不释放，它指向的内容就一直留在内存里
+  const release = (): void => {
+    for (const url of urls) URL.revokeObjectURL(url);
+    urls.length = 0;
+  };
+
+  try {
+    const byPath = new Map(files.map((file) => [normalize(file.path), file]));
+    const text = (path: string): string => {
+      const file = byPath.get(normalize(path));
+      if (!file) throw new Error(`皮肤 ${name} 里没有 ${path}`);
+      return new TextDecoder().decode(decodeBase64(file.data));
+    };
+    const urlOf = new Map<string, string>();
+    for (const [path, file] of byPath) {
+      const type = mimeOf(path);
+      if (!type) continue;
+      const url = URL.createObjectURL(new Blob([decodeBase64(file.data)], { type }));
+      urls.push(url);
+      urlOf.set(path, url);
+    }
+
+    const manifest = validate(JSON.parse(text("skin.json")), name);
+    const rawTemplate = text(manifest.surfaces.main.template);
+    const missing = missingModule(rawTemplate);
+    if (missing) throw new Error(`皮肤 ${name} 的模板里没有 ${missing}`);
+    // 找不到的资源原样留着：它在面板上显示成加载不出来，比悄悄换掉更容易发现
+    const resolve = (path: string): string => urlOf.get(normalize(path)) ?? path;
+    return {
+      name,
+      title: manifest.title,
+      manifest,
+      template: rewriteAssets(rawTemplate, resolve),
+      css: rewriteAssets(text(manifest.surfaces.main.style), resolve),
+      dispose: release,
+    };
+  } catch (error) {
+    release();
+    throw error;
+  }
+}
+
+export function createSkinSource(bridge: ExternalSkinReader): SkinSource {
+  return {
+    async listSkins() {
+      const [builtin, external] = await Promise.all([listBuiltinSkins(), listExternal(bridge)]);
+      const taken = new Set(builtin.map((manifest) => manifest.name));
+      const usable = external.filter((manifest) => {
+        if (!taken.has(manifest.name)) return true;
+        console.warn(`外部皮肤 ${manifest.name} 和内置的皮肤重名，不用它`);
+        return false;
+      });
+      return [...builtin, ...usable];
+    },
+
+    async loadSkin(name) {
+      const [builtin, external] = await Promise.all([
+        builtinNames().catch((): string[] => []),
+        bridge.listExternalSkins().catch((): ExternalSkinInfo[] => []),
+      ]);
+      // 和内置的重名时用内置的
+      const info = builtin.includes(name) ? undefined : external.find((skin) => skin.name === name);
+      return info ? loadExternal(info, bridge) : loadBuiltinSkin(name);
+    },
+
+    release(skin) {
+      skin.dispose?.();
+    },
+  };
 }
 
 /**

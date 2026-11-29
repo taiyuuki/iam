@@ -27,7 +27,12 @@ pub struct HitState {
 
 /// 前端交来新的掩码。runs 是游程编码：从 0 开始，依次是“非实体的长度、实体的长度、非实体的长度……”
 #[tauri::command]
-pub fn set_hit_mask(state: State<'_, Mutex<HitState>>, width: u32, height: u32, runs: Vec<u32>) -> Result<(), String> {
+pub fn set_hit_mask(
+    state: State<'_, Mutex<HitState>>,
+    width: u32,
+    height: u32,
+    runs: Vec<u32>,
+) -> Result<(), String> {
     let mut solid = Vec::with_capacity((width as usize) * (height as usize));
     let mut value = 0u8;
     for run in &runs {
@@ -35,11 +40,20 @@ pub fn set_hit_mask(state: State<'_, Mutex<HitState>>, width: u32, height: u32, 
         value ^= 1;
     }
     if solid.len() != (width as usize) * (height as usize) {
-        return Err(format!("掩码长度 {} 与 {}x{} 不符", solid.len(), width, height));
+        return Err(format!(
+            "掩码长度 {} 与 {}x{} 不符",
+            solid.len(),
+            width,
+            height
+        ));
     }
 
     let mut state = state.lock().unwrap();
-    state.mask = Some(HitMask { width, height, solid });
+    state.mask = Some(HitMask {
+        width,
+        height,
+        solid,
+    });
     state.version += 1;
     Ok(())
 }
@@ -61,9 +75,11 @@ pub fn spawn_watcher(app: AppHandle) {
                 continue;
             }
 
-            let (Ok(cursor), Ok(origin), Ok(scale)) =
-                (app.cursor_position(), panel.outer_position(), panel.scale_factor())
-            else {
+            let (Ok(cursor), Ok(origin), Ok(scale)) = (
+                app.cursor_position(),
+                panel.outer_position(),
+                panel.scale_factor(),
+            ) else {
                 continue;
             };
             // 相对面板窗口左上角的逻辑像素，和前端的坐标是同一套

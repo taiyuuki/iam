@@ -25,7 +25,10 @@ unsafe extern "C" {
     static kTISPropertyInputSourceType: CFStringRef;
 
     fn TISCopyCurrentKeyboardInputSource() -> TISInputSourceRef;
-    fn TISCreateInputSourceList(properties: CFDictionaryRef, include_all_installed: u8) -> CFArrayRef;
+    fn TISCreateInputSourceList(
+        properties: CFDictionaryRef,
+        include_all_installed: u8,
+    ) -> CFArrayRef;
     fn TISGetInputSourceProperty(source: TISInputSourceRef, property: CFStringRef) -> CFTypeRef;
     fn TISSelectInputSource(source: TISInputSourceRef) -> i32;
     fn CFRetain(value: CFTypeRef) -> CFTypeRef;
@@ -58,7 +61,9 @@ impl Selected {
 
 /// 当前正在用的输入法。TISCopyCurrentKeyboardInputSource 返回的引用归调用者
 fn current() -> Selected {
-    Selected(unsafe { CFType::wrap_under_create_rule(TISCopyCurrentKeyboardInputSource() as CFTypeRef) })
+    Selected(unsafe {
+        CFType::wrap_under_create_rule(TISCopyCurrentKeyboardInputSource() as CFTypeRef)
+    })
 }
 
 /// 一组输入法
@@ -67,12 +72,15 @@ struct InputSources(CFArray<CFType>);
 impl InputSources {
     /// 所有已经启用的输入法。没启用的切不过去，所以不要那些
     fn enabled() -> Self {
-        Self(unsafe { CFArray::wrap_under_create_rule(TISCreateInputSourceList(std::ptr::null(), 0)) })
+        Self(unsafe {
+            CFArray::wrap_under_create_rule(TISCreateInputSourceList(std::ptr::null(), 0))
+        })
     }
 
     /// 按名字找一个。找到之后它就不再依赖这个列表
     fn get(&self, id: &str) -> Option<Selected> {
-        self.sources().find(|source| source.id().as_deref() == Some(id))
+        self.sources()
+            .find(|source| source.id().as_deref() == Some(id))
     }
 
     /// 第一个普通的键盘布局（ABC、美式英语这些）
@@ -81,7 +89,9 @@ impl InputSources {
     }
 
     fn sources(&self) -> impl Iterator<Item = Selected> + '_ {
-        self.0.iter().map(|item| retained(item.as_CFTypeRef() as TISInputSourceRef))
+        self.0
+            .iter()
+            .map(|item| retained(item.as_CFTypeRef() as TISInputSourceRef))
     }
 }
 
@@ -145,7 +155,9 @@ pub fn use_english() {
         .find_map(|id| sources.get(id))
         .or_else(|| sources.first_keyboard_layout());
     let Some(english) = english else {
-        super::log_line(&format!("输入法：当前是 {current}，但系统里没有启用任何英文键盘，面板里没法打英文"));
+        super::log_line(&format!(
+            "输入法：当前是 {current}，但系统里没有启用任何英文键盘，面板里没法打英文"
+        ));
         return;
     };
 

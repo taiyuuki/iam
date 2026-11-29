@@ -15,7 +15,7 @@ import { createLauncher, type Launcher } from "../launcher/state";
 import type { Bridge, LauncherConfig } from "./bridge";
 import { buildHitMask, encodeRuns } from "./hitMask";
 import { focusInput, mountSkin, type SkinView } from "./render";
-import { DEFAULT_SKIN, FALLBACK_SKIN, listSkins, loadSkin, resolveSettings, type Skin } from "./skin";
+import { createSkinSource, DEFAULT_SKIN, FALLBACK_SKIN, resolveSettings, type Skin } from "./skin";
 
 /** 配置文件和环境变量里都没写快捷键时用它 */
 const DEFAULT_HOTKEY = "Alt+Space";
@@ -38,6 +38,8 @@ export interface Engine {
   start(): Promise<void>;
   /** 换一套皮肤 */
   useSkin(name: string): Promise<void>;
+  /** 重新读一遍当前这套皮肤并挂上。开发皮肤时文件一改就调 */
+  reload(): Promise<void>;
   /** 让窗口的高度跟上内容，再按现在的布局重算命中掩码 */
   relayout(): Promise<void>;
   /** 不再用这个引擎：卸掉皮肤，卸掉监听 */
@@ -46,9 +48,13 @@ export interface Engine {
 
 export function createEngine(options: EngineOptions): Engine {
   const { container, bridge } = options;
+  // 皮肤从哪里来：程序内置的，加上用户目录里的外部皮肤
+  const source = createSkinSource(bridge);
 
   let skin: Skin = FALLBACK_SKIN;
   let view: SkinView | null = null;
+  /** 现在占着资源的那套皮肤（外部皮肤的图片是 blob URL）。换掉的时候要释放 */
+  let held: Skin | null = null;
   let config: LauncherConfig | null = null;
   /** 上一次告诉 Rust 的窗口尺寸 */
   let size = { width: 0, height: 0 };
@@ -107,7 +113,12 @@ export function createEngine(options: EngineOptions): Engine {
       (document.activeElement as HTMLElement | null)?.blur?.();
     });
 
-    const [loaded, hotkey, manifests] = await Promise.all([bridge.getConfig(), bridge.getHotkey(), listSkins()]);
+    // 开发皮肤时 Rust 盯着皮肤目录，文件一改就通知过来。只管当前这套；改坏了就保持原样，等下次改对了再换
+    await bridge.onSkinChanged((changed) => {
+      if (changed === skin.name) void reload();
+    });
+
+    const [loaded, hotkey, manifests] = await Promise.all([bridge.getConfig(), bridge.getHotkey(), source.listSkins()]);
     config = loaded;
     skins = manifests.map(({ name, title }) => ({ name, title }));
     launcher.hotkey = hotkey;
@@ -142,6 +153,8 @@ export function createEngine(options: EngineOptions): Engine {
         await applySkin(next);
         break;
       } catch (error) {
+        // 这套用不上了，它读进来的资源可以放掉
+        source.release(next);
         await warn(`皮肤 ${next.name} 用不了：${describe(error)}`);
         // 连写在代码里的后备皮肤都挂不上，就没有别的办法了
         if (next === FALLBACK_SKIN) throw error;
@@ -151,11 +164,34 @@ export function createEngine(options: EngineOptions): Engine {
     await bridge.log(`skin：${skin.name}`);
   }
 
-  /** 后备皮肤写在代码里，不用读。别的皮肤读不到就记一笔，返回 null */
+  /**
+   * 重新读一遍当前这套皮肤并挂上。输入和选中的那一项留着。
+   * 读不进来、或者挂不上（改到一半的模板常有这种事）就重新挂上原来那一套，等下次改对了再说
+   */
+  async function reload(): Promise<void> {
+    const started = performance.now();
+    const selected = launcher.selectedIndex;
+    let next: Skin | null = null;
+    try {
+      next = await source.loadSkin(skin.name);
+      await applySkin(next);
+      // applySkin 会把列表重算一遍、选中项归零。这里把原来选中的那一项找回来
+      launcher.selectedIndex = Math.max(0, Math.min(selected, launcher.items.length - 1));
+    } catch (error) {
+      await warn(`皮肤 ${skin.name} 重新加载不了：${describe(error)}（保持原样，改好了会再试）`);
+      if (next) source.release(next);
+      // 清单读不出来的时候原来那套还挂着，什么都不用做；模板挂不上的时候面板已经空了，把原来那套重新挂上
+      if (!view) await applySkin(skin).catch(() => {});
+      return;
+    }
+    await bridge.log(`reload：皮肤 ${skin.name} 用了 ${Math.round(performance.now() - started)} 毫秒`);
+  }
+
+  /** 后备皮肤写在代码里，不用读。别的皮肤从皮肤来源读（内置的或者外部目录里的），读不到就记一笔，返回 null */
   async function load(name: string, first: boolean): Promise<Skin | null> {
     if (name === FALLBACK_SKIN.name) return FALLBACK_SKIN;
     try {
-      return await loadSkin(name);
+      return await source.loadSkin(name);
     } catch (error) {
       const who = !first && name === DEFAULT_SKIN ? "默认皮肤也" : `皮肤 ${name} `;
       await warn(`${who}加载不了：${describe(error)}`);
@@ -165,6 +201,8 @@ export function createEngine(options: EngineOptions): Engine {
 
   async function applySkin(next: Skin): Promise<void> {
     view?.unmount();
+    // 置空：下面的步骤要是失败了（新皮肤挂不上），调用方要靠它知道面板这会儿是空的
+    view = null;
 
     // 皮肤的设置项：清单里的默认值加上用户改过的，写成 CSS 变量。上一套皮肤的变量先拿走
     for (const key of settingKeys) container.style.removeProperty(settingVariable(key));
@@ -198,6 +236,10 @@ export function createEngine(options: EngineOptions): Engine {
 
     // 宽度变了的话 relayout 已经重新摆放过；只换了摆放方式、面板又正显示着，就再摆一次
     if (moved && !widthChanged && launcher.visible) await bridge.centerPanel();
+
+    // 新的已经挂上了，上一套占着的资源才可以放掉。挂不上的时候不走这里，那一套还留着顶上
+    if (held && held !== next) source.release(held);
+    held = next;
   }
 
   async function relayout(): Promise<void> {
@@ -235,6 +277,8 @@ export function createEngine(options: EngineOptions): Engine {
     stops.length = 0;
     resizeObserver?.disconnect();
     resizeObserver = null;
+    if (held) source.release(held);
+    held = null;
     view?.unmount();
     view = null;
   }
@@ -248,6 +292,7 @@ export function createEngine(options: EngineOptions): Engine {
     },
     start,
     useSkin,
+    reload,
     relayout,
     dispose,
   };

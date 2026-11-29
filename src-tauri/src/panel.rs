@@ -41,7 +41,10 @@ pub struct PlacementRule {
 
 impl Default for PlacementRule {
     fn default() -> Self {
-        Self { placement: Placement::Top, top_ratio: DEFAULT_TOP_RATIO }
+        Self {
+            placement: Placement::Top,
+            top_ratio: DEFAULT_TOP_RATIO,
+        }
     }
 }
 
@@ -52,7 +55,10 @@ fn panel(app: &AppHandle) -> Option<WebviewWindow> {
 /// 前端加载了一套皮肤，把它的摆放方式交过来。之后每次唤出都按它来
 #[tauri::command]
 pub fn set_panel_placement(app: AppHandle, placement: Placement, top_ratio: f64) {
-    let rule = PlacementRule { placement, top_ratio: top_ratio.round() as i32 };
+    let rule = PlacementRule {
+        placement,
+        top_ratio: top_ratio.round() as i32,
+    };
     if let Ok(mut current) = app.state::<Mutex<PlacementRule>>().lock() {
         *current = rule;
     }
@@ -107,7 +113,9 @@ pub fn show(app: &AppHandle) {
     }
 
     let _ = window.emit("launcher-show", serde_json::json!({ "at": pressed_at }));
-    log_line(&format!("show：摆放 {placed:?}，显示 {shown:?}，聚焦 {focused:?}"));
+    log_line(&format!(
+        "show：摆放 {placed:?}，显示 {shown:?}，聚焦 {focused:?}"
+    ));
 }
 
 pub fn hide(app: &AppHandle, why: &str) {
@@ -134,8 +142,13 @@ pub fn hide(app: &AppHandle, why: &str) {
     log_line(&format!("hide：{why}"));
 }
 
-/// 失焦不一定是真的离开了面板：先显示、再把焦点给它的中间也会失焦一次。所以过一会儿再看
+/// 失焦不一定是真的离开了面板：先显示、再把焦点给它的中间也会失焦一次。所以过一会儿再看。
+///
+/// 正在开发皮肤的时候（pnpm skin dev）不收起：改文件要切到编辑器里去，面板收起了就看不出改动
 pub fn focus_lost(app: &AppHandle) {
+    if super::skins::dev_skin().is_some() {
+        return;
+    }
     let app = app.clone();
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(150));
@@ -157,7 +170,12 @@ pub fn focus_lost(app: &AppHandle) {
 /// 把面板摆到光标所在的显示器上，怎么摆按当前皮肤的摆放方式来
 pub fn place(window: &WebviewWindow) -> tauri::Result<()> {
     let cursor = window.app_handle().cursor_position()?;
-    let rule = window.app_handle().state::<Mutex<PlacementRule>>().lock().map(|rule| *rule).unwrap_or_default();
+    let rule = window
+        .app_handle()
+        .state::<Mutex<PlacementRule>>()
+        .lock()
+        .map(|rule| *rule)
+        .unwrap_or_default();
     let monitor = window
         .available_monitors()?
         .into_iter()
@@ -166,7 +184,10 @@ pub fn place(window: &WebviewWindow) -> tauri::Result<()> {
             let size = monitor.size();
             let right = f64::from(origin.x + size.width as i32);
             let bottom = f64::from(origin.y + size.height as i32);
-            cursor.x >= f64::from(origin.x) && cursor.x < right && cursor.y >= f64::from(origin.y) && cursor.y < bottom
+            cursor.x >= f64::from(origin.x)
+                && cursor.x < right
+                && cursor.y >= f64::from(origin.y)
+                && cursor.y < bottom
         })
         .or_else(|| window.current_monitor().ok().flatten());
     let Some(monitor) = monitor else {
@@ -190,13 +211,22 @@ pub fn place(window: &WebviewWindow) -> tauri::Result<()> {
     let center_x = left + (right - left - width).max(0) / 2;
     let (x, y) = match rule.placement {
         // 上边缘在 topRatio 处；面板太高的话收回来，下边不超过显示器的底边
-        Placement::Top => (center_x, (top + (bottom - top) * rule.top_ratio / 100).min(bottom - height).max(top)),
+        Placement::Top => (
+            center_x,
+            (top + (bottom - top) * rule.top_ratio / 100)
+                .min(bottom - height)
+                .max(top),
+        ),
         Placement::Center => (center_x, top + (bottom - top - height).max(0) / 2),
         // 光标的右下方。放不下就往回收，整个面板留在这块显示器里
         Placement::Cursor => {
             let offset = (CURSOR_OFFSET * scale).round() as i32;
-            let x = (cursor.x.round() as i32 + offset).min(right - width).max(left);
-            let y = (cursor.y.round() as i32 + offset).min(bottom - height).max(top);
+            let x = (cursor.x.round() as i32 + offset)
+                .min(right - width)
+                .max(left);
+            let y = (cursor.y.round() as i32 + offset)
+                .min(bottom - height)
+                .max(top);
             (x, y)
         }
     };
