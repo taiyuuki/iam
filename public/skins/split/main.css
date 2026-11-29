@@ -1,0 +1,166 @@
+:root {
+  --skin-ink: #1c1c1e;
+  --skin-ink-dim: #8e8e93;
+  --skin-accent: #ff5a5f;
+  --skin-font: ui-rounded, "SF Pro Rounded", system-ui, -apple-system, "PingFang SC", sans-serif;
+}
+
+.split {
+  box-sizing: border-box;
+  width: var(--launcher-width);
+  /* 皮肤图的左右各有 30px 透明边距 */
+  padding: 0 30px;
+  color: var(--skin-ink);
+  font: 14px/1.4 var(--skin-font);
+}
+
+/* 两个形状各是一张九宫格图。切片值是图片像素，宽度是 CSS 像素，都来自 scripts/gen-skin-images.mjs 的输出 */
+.bar,
+.card {
+  position: relative;
+  box-sizing: border-box;
+  border: 0 solid transparent;
+}
+
+.bar {
+  /* 透明边距 22 + 本体 56 + 透明边距 22 */
+  height: 100px;
+  border-width: 40px 48px;
+  border-image: url("assets/bar@2x.png") 80 96 80 96 fill / 40px 48px 40px 48px stretch;
+}
+
+.card {
+  /* 往搜索条的方向收 26px，两个形状之间留出 18px 的空隙 */
+  margin-top: -26px;
+  border-width: 42px 50px 46px;
+  border-image: url("assets/card@2x.png") 84 100 92 100 fill / 42px 50px 46px 50px stretch;
+}
+
+/* 内容要叠在图的本体上，而不是落在边框里面。
+   做法是：外边距把边框抵消掉，让内容区从元素的左上角开始（绝对定位不行，它是从边框里面开始算的）；
+   内边距就是皮肤图的透明边距 */
+.bar-content {
+  box-sizing: border-box;
+  height: 100px;
+  margin: -40px -48px;
+  padding: 22px 30px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.card-content {
+  margin: -42px -50px -46px;
+  padding: 42px 50px 46px;
+}
+
+.bar-mark {
+  flex: none;
+  color: var(--skin-accent);
+  font-size: 16px;
+}
+
+.bar-kbd {
+  flex: none;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: rgb(28 28 30 / 0.06);
+  color: var(--skin-ink-dim);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.launcher-input {
+  font-weight: 500;
+  caret-color: var(--skin-accent);
+}
+
+.launcher-input::placeholder {
+  color: var(--skin-ink-dim);
+  font-weight: 400;
+}
+
+/* 结果项自己的结构：序号、文字、图标 */
+.card-list {
+  box-sizing: border-box;
+  min-height: 96px;
+  padding: 6px 8px;
+}
+
+.result-item {
+  position: relative;
+  gap: 12px;
+  padding: 7px 8px 7px 10px;
+  border-radius: 12px;
+}
+
+.result-item[data-selected] {
+  background: rgb(255 90 95 / 0.1);
+}
+
+.result-item[data-selected]::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 12px;
+  bottom: 12px;
+  width: 3px;
+  border-radius: 2px;
+  background: var(--skin-accent);
+}
+
+.num {
+  flex: none;
+  width: 18px;
+  color: var(--skin-ink-dim);
+  font-size: 12px;
+  font-variant-numeric: tabular-numeric;
+  text-align: center;
+}
+
+.result-item[data-selected] .num {
+  color: var(--skin-accent);
+  font-weight: 600;
+}
+
+.text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.title {
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sub {
+  color: var(--skin-ink-dim);
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.icon {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 8px;
+  background: rgb(28 28 30 / 0.05);
+  color: var(--skin-accent);
+  font-size: 13px;
+}
+
+.empty {
+  display: block;
+  padding: 30px 0;
+  color: var(--skin-ink-dim);
+  text-align: center;
+}

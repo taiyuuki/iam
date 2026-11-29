@@ -1,0 +1,35 @@
+<!--
+  第二套皮肤，和默认皮肤故意做得完全不一样：
+    - 浅色，窗口更窄
+    - 两个互相分开的形状（上面的搜索条、下面的结果卡片），中间是透的，点击能穿过去
+    - 结果项用 #item 插槽整个换掉：序号在左，图标在右，标题和副标题上下排
+    - 没有结果时显示的话也换成了自己的
+  引擎没有为这套皮肤改过任何代码。
+-->
+<div class="split">
+  <div class="bar" data-hit>
+    <div class="bar-content">
+      <span class="bar-mark" aria-hidden="true">✦</span>
+      <launcher-input placeholder="搜索，或者输入算式" />
+      <span class="bar-kbd">{{ launcher.hotkey }}</span>
+    </div>
+  </div>
+
+  <div class="card" data-hit>
+    <div class="card-content">
+      <result-list class="card-list">
+        <template #item="{ item, index, selected }">
+          <span class="num" data-part="index">{{ index + 1 }}</span>
+          <span class="text">
+            <span class="title" data-part="title">{{ item.title }}</span>
+            <span v-if="item.subtitle" class="sub" data-part="subtitle">{{ item.subtitle }}</span>
+          </span>
+          <span class="icon" data-part="icon">{{ item.icon || "·" }}</span>
+        </template>
+        <template #empty>
+          <span class="empty">没有匹配“{{ launcher.query }}”的内容</span>
+        </template>
+      </result-list>
+    </div>
+  </div>
+</div>

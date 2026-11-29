@@ -1,0 +1,50 @@
+/* 皮肤加载之前页面必须完全透明：窗口是透明的，这里不能有任何背景 */
+
+html,
+body {
+  margin: 0;
+  background: transparent;
+  /* 窗口的高度由内容决定，超出窗口的部分直接裁掉，不要出现滚动条 */
+  overflow: hidden;
+}
+
+body {
+  width: var(--launcher-width, 560px);
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+}
+
+/* 功能模块自己的样式只有布局，外观留给皮肤 */
+
+.launcher-input {
+  box-sizing: border-box;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+}
+
+.launcher-input::selection {
+  background: rgb(124 178 255 / 0.35);
+}
+
+.result-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.result-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  cursor: pointer;
+}
+
+.result-empty {
+  opacity: 0.6;
+}

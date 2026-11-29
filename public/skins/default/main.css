@@ -1,0 +1,103 @@
+:root {
+  --skin-fg: #eef1f8;
+  --skin-fg-dim: #aeb6c9;
+  --skin-accent: #7cb2ff;
+  --skin-font: system-ui, -apple-system, "PingFang SC", sans-serif;
+}
+
+.panel {
+  position: relative;
+  width: var(--launcher-width);
+  color: var(--skin-fg);
+  font: 14px/1.4 var(--skin-font);
+}
+
+/* 异形背景。切片值是图片像素（2x 图），宽度是 CSS 像素，两个数都来自 scripts/gen-skin-images.mjs 的输出。
+   stretch 让中间区域随内容高度拉伸，四角和四边（包括尾巴、缺口）保持原样。 */
+.panel-bg {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  border: 92px 56px 66px 66px solid transparent;
+  border-image: url("assets/panel@2x.png") 184 112 132 132 fill / 92px 56px 66px 66px stretch;
+}
+
+/* 内容要待在本体里：先让开皮肤图里本体之外的部分（四周的阴影边距、底部的尾巴），再留自己的内边距 */
+.panel-content {
+  position: relative;
+  box-sizing: border-box;
+  padding: calc(36px + 18px) calc(36px + 30px) calc(30px + 36px + 14px) calc(36px + 24px);
+  /* 再矮的话九宫格的中间区域会被压扁，所以内容区至少这么高 */
+  min-height: calc(2 * 36px + 220px + 30px);
+}
+
+.search {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 44px;
+  border-bottom: 1px solid rgb(255 255 255 / 0.14);
+}
+
+.search-icon {
+  flex: none;
+  display: flex;
+  color: var(--skin-fg-dim);
+}
+
+.launcher-input {
+  font: 17px/1 var(--skin-font);
+  caret-color: var(--skin-accent);
+}
+
+.launcher-input::placeholder {
+  color: var(--skin-fg-dim);
+}
+
+.result-list {
+  margin: 8px 0 10px;
+}
+
+.result-item {
+  height: 40px;
+  padding: 0 10px;
+  border-radius: 10px;
+}
+
+.result-item[data-selected] {
+  background: rgb(255 255 255 / 0.12);
+}
+
+.result-item-icon {
+  flex: none;
+  width: 22px;
+  font-size: 18px;
+  line-height: 22px;
+  text-align: center;
+}
+
+.result-item-title {
+  flex: 1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.result-item-subtitle {
+  color: var(--skin-fg-dim);
+  font-size: 12px;
+}
+
+.result-empty {
+  padding: 12px 10px;
+}
+
+.footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 32px;
+  color: var(--skin-fg-dim);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}

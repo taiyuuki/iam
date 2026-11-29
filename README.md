@@ -1,0 +1,165 @@
+# iAm
+
+一个自用的跨平台启动器，重点是**皮肤**：皮肤是一个目录，决定面板长什么样、功能模块放在哪、哪里能点哪里穿透。
+方案验证（Tauri 透明窗口能不能做不规则轮廓、点击穿透怎么做）在旁边的 `../tauri-irregular-edge` 里，这里是从零开始的正式项目。
+接下来的开发计划见 [docs/plan.md](docs/plan.md)。
+
+现在能用的：Alt+Space 唤出面板（可以在配置里改），打字即筛选，方向键选择，回车执行，Esc 或点到别处收起。
+能搜到的内容有：切换皮肤、算式（`12*34`）、网址、网页搜索（`g 关键词`、`b`、`gh`、`w`）。
+应用索引、插件、设置界面、皮肤编辑器都还没有。
+
+目前只在 macOS 上跑过。Windows 和 Linux 没有测。
+
+## 跑起来
+
+```sh
+pnpm install
+pnpm tauri dev                              # 开发模式
+pnpm tauri build --debug --no-bundle        # 编一个不带安装包的版本
+scripts/macos-smoke.sh                      # 冒烟测试（要先编出上一行那个版本）
+node scripts/gen-skin-images.mjs            # 重新生成皮肤用的异形图
+```
+
+### 快捷键和配置
+
+配置文件在 macOS 上是
+`~/Library/Application Support/com.taiyuuki.iam/config.json`（应用启动时也会把这个路径打出来）：
+
+```json
+{
+  "skin": "default",
+  "hotkey": "Alt+Space"
+}
+```
+
+`skin` 是当前用的皮肤，`hotkey` 是唤出面板的全局快捷键（不写就是 `Alt+Space`，写法和 Tauri 的一样，例如 `Cmd+Shift+Space`、`Ctrl+Alt+K`）。
+**一个快捷键只能被一个程序注册。** 如果别的程序（比如终端）已经占了它，这里注册会失败或者按了没反应，
+应用启动时会把失败原因打出来。
+
+### 输入法（只在 macOS 上）
+
+面板里要打的是命令、网址、算式。所以面板显示时会切到英文键盘，收起时切回原来的输入法。
+想让它别动输入法，设环境变量 `IAM_KEEP_INPUT_SOURCE=1`。Windows 上还没有做这件事。
+
+## 皮肤怎么写
+
+一个皮肤是一个目录，现在都放在 `public/skins/` 下，`public/skins/index.json` 列出所有皮肤的名字：
+
+```
+skins/default/
+  skin.json     清单
+  main.html     主面板的模板（一个 Vue 模板，运行时编译，不用单独构建）
+  main.css      主面板的样式
+  assets/       图片等资源，模板和样式里用相对路径引用
+```
+
+`skin.json`：
+
+```json
+{
+  "name": "default",
+  "title": "默认皮肤",
+  "version": "0.1.0",
+  "engine": 1,
+  "window": { "width": 552, "minHeight": 322, "maxHeight": 620 },
+  "hitThreshold": 0.5,
+  "surfaces": { "main": { "template": "main.html", "style": "main.css" } }
+}
+```
+
+- `engine` 是皮肤面向的引擎版本，和程序里的不一致时这套皮肤会被拒绝。
+- `window.width` 是面板宽度；高度由内容决定，夹在 `minHeight` 和 `maxHeight` 之间。
+- `hitThreshold` 见下面“哪里能点”。
+
+### 模板里能写什么
+
+模板是一个 Vue 模板，根元素必须只有一个，高度跟着内容走（窗口高度就是这么量出来的）。
+里面必须放两个功能模块：
+
+| 模块 | 作用 | 皮肤能改什么 |
+| --- | --- | --- |
+| `<launcher-input placeholder="…">` | 搜索框 | 位置、样式（`.launcher-input`）、占位文字 |
+| `<result-list>` | 结果列表 | 位置、样式；用 `#item` 插槽把“一条结果长什么样”整个换掉；用 `#empty` 换掉没有结果时的提示 |
+
+`#item` 插槽里能拿到 `item`（`title`、`subtitle`、`icon`）、`index`、`selected`。
+
+模板里可以通过 `launcher` 读到状态：`launcher.query`、`launcher.items`、`launcher.selectedIndex`、`launcher.hotkey`。
+键盘操作（方向键、回车、Esc）挂在引擎上，和皮肤无关。
+
+参考 `skins/default`（深色、一整块异形图、用引擎自带的结果项）和 `skins/split`（浅色、搜索条和结果卡片是两个分开的形状、
+结果项用自己的结构）。这两套皮肤没有让引擎改过任何代码。
+
+### 异形图和点击穿透
+
+- 用带透明通道的 PNG 当背景，九宫格拉伸（CSS `border-image`）。`scripts/gen-skin-images.mjs` 示范了怎么生成这样的图，
+  并会算出 `border-image` 那一行要写的数。
+- **点击区域要自己声明**：给画着轮廓的元素加 `data-hit`。
+  - 元素设了 `border-image`：按图片的 alpha 逐像素判断，alpha ≥ `hitThreshold` 的地方才算面板（阴影是半透明的，会被穿透）。
+  - 没设：按元素自己的矩形算（圆角也算进去）。
+- `<launcher-input>` 和每一条结果自带 `data-hit-always`，永远是实体。
+- 皮肤图四周要留透明边距给阴影，所以**内容区要让开边距和本体之外的部分**（比如尾巴）。
+  内容叠不到图的可见部分上时，参见 `skins/split/main.css` 里 `.bar-content` 的做法：用负外边距抵消边框，
+  不要用绝对定位（它是从边框里面开始算的）。
+
+皮肤加载不了或者模板有错时，会退回默认皮肤；默认皮肤也不行时，退回写在代码里的后备皮肤（`src/engine/skin.ts`）。
+
+## 代码结构
+
+```
+src/
+  engine/          皮肤引擎
+    skin.ts        皮肤包的格式、加载、校验、回落
+    render.ts      运行时编译皮肤模板并挂载
+    hitMask.ts     按 data-hit 元素算命中掩码
+    index.ts       把皮肤、状态、窗口接在一起：换肤、量高度、交掩码
+    bridge.ts      调用 Rust 命令
+  launcher/        和皮肤无关的启动器逻辑
+    state.ts       状态（query、items、selectedIndex…），皮肤模板里的 launcher 就是它
+    commands.ts    输入 -> 结果；现在有切换皮肤、网页搜索、算式、链接、退出
+    calculator.ts  算式解析
+    keyboard.ts    方向键、回车、Esc
+  modules/         功能模块：LauncherInput.vue、ResultList.vue
+src-tauri/src/
+  lib.rs           命令、全局快捷键注册
+  panel.rs         面板的显示 / 隐藏、摆到光标所在的显示器
+  click_through.rs 按命中掩码切换“忽略鼠标事件”的轮询线程
+  input_source.rs  macOS 上切换输入法
+  config.rs        配置文件
+scripts/
+  gen-skin-images.mjs   生成皮肤图
+  macos-smoke.sh        冒烟测试
+  macos-tool.swift      测试用的工具：模拟按键、读窗口状态、合成点击、截屏
+  macos-backdrop.swift  测试用的棋盘格窗口
+verification/           最近一次冒烟测试的截图和输出
+```
+
+## 冒烟测试测了什么
+
+`scripts/macos-smoke.sh` 会真的启动面板和一个棋盘格窗口，从进程外面模拟按键和点击。在 macOS 上的结果：
+
+| 检查项 | 结果 |
+| --- | --- |
+| 快捷键唤出：面板在屏幕上、是前台应用、焦点在搜索框里 | 通过 |
+| 输入即筛选：算式、网页搜索、网址、无匹配 | 通过 |
+| 方向键上下选择、回车执行 | 通过 |
+| 回车切换皮肤：窗口宽度跟着变、面板保持居中、不被收起 | 通过 |
+| split 皮肤的点击穿透：圆角外、两个形状之间的空隙穿透；输入框、只靠图片判定的圆标、结果项由面板接收 | 通过 |
+| 默认皮肤的点击穿透：圆角外、缺口、阴影穿透；搜索框、页脚由面板接收 | 通过 |
+| Esc 收起，之后连续 8 次采样面板都不在屏幕上 | 通过 |
+| 输入法：唤出后切到英文键盘，收起后切回拼音 | 通过 |
+| 唤出的过程中没有出现几乎纯色的一帧（5 个周期，124 帧） | 通过，但精度有限，见下 |
+
+耗时（这台机器上）：应用收到快捷键之后，摆放、显示、聚焦一共 6–12 毫秒；
+从按键到面板出现在屏幕上，外部量到的是 61–88 毫秒，其中包含模拟按键自己的 20 毫秒间隔和约 12 毫秒的截帧间隔。
+第一次唤出比之后慢一些。
+
+运行测试会移动鼠标、模拟键盘，期间不要操作。它会临时改配置文件里的皮肤，结束时恢复原样。
+
+## 已知的限制
+
+- **只在 macOS 上测过。** 输入法切换只有 macOS 的实现；Windows 上的焦点行为没有验证。
+- **皮肤只能打包在程序里**（`public/skins/`）。从外部目录加载皮肤还没有做。
+- **结果最多显示 8 条**，皮肤要保证放得下。超出 `maxHeight` 的部分会被裁掉。
+- **点击穿透有一个十几毫秒的时间窗**：光标刚出轮廓就点击，点击会被面板的透明部分吃掉。原因和数据见 `../tauri-irregular-edge`。
+- **闪屏测试的精度有限**：每帧大约 12 毫秒，比这更短的闪可能漏掉。
+- Retina 屏幕、多显示器、不同缩放比例之间移动窗口，都没有测。

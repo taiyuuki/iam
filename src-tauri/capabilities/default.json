@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "面板窗口。窗口的显示、隐藏、改尺寸都走这个程序自己的命令，所以前端只需要默认权限里的事件监听",
+  "windows": ["main"],
+  "permissions": ["core:default"]
+}
