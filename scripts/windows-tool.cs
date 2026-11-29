@@ -270,6 +270,9 @@ static class Tool {
   const uint KLF_NOTELLSHELL = 0x0080;
   const string PanelTitle = "iAm"; // 和 src-tauri/tauri.conf.json 里窗口的 title 一致
   const string BackdropTitle = "backdrop"; // scripts/windows-backdrop.cs 里窗口的标题
+  // tao（Tauri 的窗口库）在主线程上建的一个 22x22 的辅助窗口，贴在屏幕左上角：别的线程往事件循环里投递事件要经过它。
+  // 它按定义是“可见”的（要可见才收得到 WM_PAINT），但带 LAYERED 和 TRANSPARENT 样式，不画东西、不接鼠标、不进任务栏
+  const string TaoHelperClass = "Tao Thread Event Target";
 
   // ---- 输出 ----
 
@@ -466,15 +469,15 @@ static class Tool {
     codes["down"] = 0x28;
     codes["up"] = 0x26;
     codes["alt"] = 0x12;
-    codes["delete"] = 0x2E;
+    codes["delete"] = 0x08; // 退格。macOS 版的 delete（kVK_Delete）也是退格
     return codes;
   }
 
   static readonly Dictionary<string, ushort> KeyCodes = CreateKeyCodes();
 
-  /// 方向键和 Delete 是“扩展键”：要在扫描码前面多带一个标志，不带的话系统会把它们当成小键盘上的键
+  /// 方向键是“扩展键”：要在扫描码前面多带一个标志，不带的话系统会把它们当成小键盘上的键
   static bool IsExtended(ushort vk) {
-    return vk == 0x28 || vk == 0x26 || vk == 0x2E;
+    return vk == 0x28 || vk == 0x26;
   }
 
   static int InputSize() {
@@ -588,8 +591,10 @@ static class Tool {
       Console.Out.WriteLine("面板：不在屏幕上");
     }
 
-    // 除了面板，这个应用名下还有没有别的窗口在屏幕上
-    List<WinInfo> others = OnScreenWindows().Where(delegate(WinInfo w) { return w.Pid == pid && w.Title != PanelTitle; }).ToList();
+    // 除了面板，这个应用名下还有没有别的窗口在屏幕上（tao 自己的辅助窗口不算，见 TaoHelperClass）
+    List<WinInfo> others = OnScreenWindows().Where(delegate(WinInfo w) {
+      return w.Pid == pid && w.Title != PanelTitle && w.Cls != TaoHelperClass;
+    }).ToList();
     string[] described = others.Select(delegate(WinInfo w) { return "「" + w.Title + "」" + w.RectText(); }).ToArray();
     Console.Out.WriteLine("其他窗口：" + others.Count + (others.Count == 0 ? "" : " " + string.Join(" ", described)));
 
