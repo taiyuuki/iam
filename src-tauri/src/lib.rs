@@ -49,6 +49,12 @@ fn get_hotkey(hotkey: tauri::State<'_, Hotkey>) -> String {
     hotkey.0.clone()
 }
 
+/// 正在开发的皮肤（pnpm skin dev）：有就返回它的名字。前端据此决定要不要把皮肤的警告显示在面板上
+#[tauri::command]
+fn skin_dev() -> Option<String> {
+    skins::dev_skin()
+}
+
 /// 前端量出内容的高度之后，让窗口跟上
 #[tauri::command]
 fn set_panel_size(window: tauri::WebviewWindow, width: f64, height: f64) -> tauri::Result<()> {
@@ -119,6 +125,7 @@ pub fn run() {
             skins::list_external_skins,
             skins::read_external_skin,
             skins::read_external_skin_manifest,
+            skin_dev,
             set_panel_size,
             panel::set_panel_placement,
             center_panel,

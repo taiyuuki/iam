@@ -54,7 +54,7 @@ function serve(files: Record<string, string>) {
  * 假的 bridge：每次调用记一行，方便断言“引擎让 Rust 做了什么”。
  * external 是 Rust 那边手上的外部皮肤：皮肤名 -> 文件（内容是 base64）
  */
-function fakeBridge(config: LauncherConfig, external: Record<string, SkinFiles["files"]> = {}) {
+function fakeBridge(config: LauncherConfig, external: Record<string, SkinFiles["files"]> = {}, devSkin: string | null = null) {
   const calls: string[] = [];
   const handlers: { show: (_at: number) => void; hide: () => void; skinChanged: (_name: string) => void } = {
     show: () => {},
@@ -66,6 +66,7 @@ function fakeBridge(config: LauncherConfig, external: Record<string, SkinFiles["
     getHotkey: async () => "Alt+Space",
     getConfig: async () => config,
     setSkin: async (name) => void calls.push(`setSkin: ${name}`),
+    skinDev: async () => devSkin,
     listExternalSkins: async () => Object.keys(external).map((name) => ({ name, dir: `/skins/${name}` })),
     readExternalSkinManifest: async (name) => {
       const manifest = external[name]?.find((file) => file.path === "skin.json");
@@ -118,11 +119,12 @@ async function start(
   config: LauncherConfig = { skin: "demo" },
   files: Record<string, string> = skin("demo"),
   external: Record<string, SkinFiles["files"]> = {},
+  devSkin: string | null = null,
 ) {
   serve({ ...skin("default"), ...files, ...skin("wide", { width: 640 }) });
   container = document.createElement("div");
   document.body.append(container);
-  const fake = fakeBridge(config, external);
+  const fake = fakeBridge(config, external, devSkin);
   engine = createEngine({ container, bridge: fake.bridge });
   await engine.start();
   await flush();
@@ -146,9 +148,9 @@ function type(text: string) {
   element.dispatchEvent(new Event("input", { bubbles: true }));
 }
 
-/** 按一个键 */
-function press(key: string) {
-  window.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+/** 按一个键。modifiers 是同时按着的修饰键 */
+function press(key: string, modifiers: KeyboardEventInit = {}) {
+  window.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...modifiers }));
 }
 
 beforeEach(() => {
@@ -475,6 +477,74 @@ describe("engine", () => {
     vi.stubGlobal("navigator", { platform: "Win32", userAgent: "" });
     await start();
     expect(current().launcher.platform).toBe("windows");
+  });
+
+  describe("皮肤体检", () => {
+    const strip = (): string => document.querySelector("[data-skin-issues]")?.textContent ?? "";
+    const UNCLOSED = '<div class="panel" data-hit><span class="mark">demo</span><launcher-input /><result-list /><span v-if="a">文字</div>';
+    const BROKEN = "<div><launcher-input /><result-list />{{ a + }}</div>";
+
+    it("标签没闭合：记一条警告。平时用的皮肤只记日志，不在面板上显示", async () => {
+      const fake = await start({ skin: "demo" }, skin("demo", { template: UNCLOSED }));
+      expect(fake.calls).toContain("log: 皮肤问题 [warning]：标签配不上：第 1 行的 <span> 没有闭合，到第 1 行的 </div> 就被截断了。Vue 不会报错，但渲染出来的多半和你想要的不一样");
+      expect(strip()).toBe("");
+    });
+
+    it("开发皮肤时，警告显示在面板底部", async () => {
+      await start({ skin: "demo" }, skin("demo", { template: UNCLOSED }), {}, "demo");
+      expect(strip()).toContain("皮肤「demo」有问题：");
+      expect(strip()).toContain("⚠ 标签配不上：");
+    });
+
+    it("皮肤用不了：错误一直显示着，直到换到一套能用的", async () => {
+      await start({ skin: "broken" }, skin("broken", { template: BROKEN }));
+      expect(strip()).toContain("✖ 皮肤 broken 用不了：");
+      await current().useSkin("wide");
+      expect(strip()).toBe("");
+    });
+
+    it("热重载改坏了：面板上说明原因，改好了提示消失", async () => {
+      const fake = await start({ skin: "demo" }, skin("demo"), {}, "demo");
+      serve({ ...skin("default"), ...skin("demo", { template: BROKEN }), ...skin("wide", { width: 640 }) });
+      fake.skinChanged("demo");
+      await flush();
+      expect(strip()).toContain("重新加载不了");
+
+      serve({ ...skin("default"), ...skin("demo", { template: template("demo-v2") }), ...skin("wide", { width: 640 }) });
+      fake.skinChanged("demo");
+      await flush();
+      expect(mark()).toBe("demo-v2");
+      expect(strip()).toBe("");
+    });
+
+    it("问题没变就不重复打日志", async () => {
+      const fake = await start({ skin: "demo" }, skin("demo", { template: UNCLOSED }));
+      const before = fake.calls.filter((call) => call.startsWith("log: 皮肤问题")).length;
+      expect(before).toBe(1);
+      fake.show();
+      type("skin");
+      await nextTick();
+      expect(fake.calls.filter((call) => call.startsWith("log: 皮肤问题")).length).toBe(before);
+    });
+  });
+
+  it("Cmd/Ctrl+Shift+H 切换命中区叠加；面板没显示时按键不管用", async () => {
+    const fake = await start();
+    fake.show();
+    press("h", { ctrlKey: true, shiftKey: true });
+    await nextTick();
+    expect(document.querySelector("canvas[data-hit-overlay]")).not.toBeNull();
+    expect(fake.calls).toContain("log: 命中区叠加：开。绿色是点击由面板接收的地方，其余穿透；黄框是搜索框和结果项");
+
+    press("h", { ctrlKey: true, shiftKey: true });
+    await nextTick();
+    expect(document.querySelector("canvas[data-hit-overlay]")).toBeNull();
+
+    fake.hide();
+    await nextTick();
+    press("h", { metaKey: true, shiftKey: true });
+    await nextTick();
+    expect(document.querySelector("canvas[data-hit-overlay]")).toBeNull();
   });
 
   it("外部皮肤：能挂上，引用的图片是 blob 地址，换走之后释放", async () => {

@@ -14,6 +14,9 @@ import { detectPlatform } from "../launcher/platform";
 import { createLauncher, type Launcher } from "../launcher/state";
 import type { Bridge, LauncherConfig } from "./bridge";
 import { buildHitMask, encodeRuns } from "./hitMask";
+import { createHitOverlay } from "./hitOverlay";
+import { hideIssues, showIssues } from "./issues";
+import { inspectSkin, type SkinIssue } from "./inspect";
 import { focusInput, mountSkin, type SkinView } from "./render";
 import { createSkinSource, DEFAULT_SKIN, FALLBACK_SKIN, resolveSettings, type Skin } from "./skin";
 
@@ -67,6 +70,18 @@ export function createEngine(options: EngineOptions): Engine {
   /** 引擎装上的监听，dispose 的时候逐个卸掉 */
   const stops: Array<() => void> = [];
   let skins: Array<{ name: string; title: string }> = [];
+  /** 皮肤声明的轮廓（只有 data-hit 元素的那张掩码）和加载不了的轮廓图。皮肤体检要用 */
+  let regions: Uint8Array = new Uint8Array(0);
+  let brokenImages: string[] = [];
+  /** 最近一次想用却用不了的皮肤，以及原因。显示在面板上，直到换到一套能用的 */
+  let failure: string | null = null;
+  /** 正在开发的皮肤（pnpm skin dev）。是它的时候，皮肤的警告也显示在面板上 */
+  let devSkin: string | null = null;
+  /** 上一次报出去的问题，没变就不重复打日志 */
+  let lastIssues = "";
+  /** 提示条和命中区叠加挂在皮肤容器的外面（面板里就是 body），不占皮肤的高度 */
+  const overlayHost = container.parentElement ?? document.body;
+  const overlay = createHitOverlay(overlayHost);
 
   const actions: LauncherActions = {
     hotkey: DEFAULT_HOTKEY,
@@ -118,8 +133,24 @@ export function createEngine(options: EngineOptions): Engine {
       if (changed === skin.name) void reload();
     });
 
-    const [loaded, hotkey, manifests] = await Promise.all([bridge.getConfig(), bridge.getHotkey(), source.listSkins()]);
+    // Cmd/Ctrl+Shift+H：切换命中区叠加。写皮肤的人用它核对哪里能点、哪里穿透
+    const onOverlayKey = (event: KeyboardEvent) => {
+      if (!launcher.visible || event.altKey || !(event.metaKey || event.ctrlKey) || !event.shiftKey) return;
+      if (event.key.toLowerCase() !== "h") return;
+      event.preventDefault();
+      void bridge.log(`命中区叠加：${overlay.toggle() ? "开" : "关"}。绿色是点击由面板接收的地方，其余穿透；黄框是搜索框和结果项`);
+    };
+    window.addEventListener("keydown", onOverlayKey, true);
+    stops.push(() => window.removeEventListener("keydown", onOverlayKey, true));
+
+    const [loaded, hotkey, manifests, dev] = await Promise.all([
+      bridge.getConfig(),
+      bridge.getHotkey(),
+      source.listSkins(),
+      bridge.skinDev().catch(() => null),
+    ]);
     config = loaded;
+    devSkin = dev;
     skins = manifests.map(({ name, title }) => ({ name, title }));
     launcher.hotkey = hotkey;
     controls.setQuery("");
@@ -145,6 +176,7 @@ export function createEngine(options: EngineOptions): Engine {
    */
   async function useSkin(name: string): Promise<void> {
     let first = true;
+    failure = null;
     for (const candidate of new Set([name, DEFAULT_SKIN, FALLBACK_SKIN.name])) {
       const next = await load(candidate, first);
       first = false;
@@ -155,7 +187,8 @@ export function createEngine(options: EngineOptions): Engine {
       } catch (error) {
         // 这套用不上了，它读进来的资源可以放掉
         source.release(next);
-        await warn(`皮肤 ${next.name} 用不了：${describe(error)}`);
+        failure = `皮肤 ${next.name} 用不了：${describe(error)}`;
+        await warn(failure);
         // 连写在代码里的后备皮肤都挂不上，就没有别的办法了
         if (next === FALLBACK_SKIN) throw error;
       }
@@ -174,14 +207,17 @@ export function createEngine(options: EngineOptions): Engine {
     let next: Skin | null = null;
     try {
       next = await source.loadSkin(skin.name);
+      failure = null;
       await applySkin(next);
       // applySkin 会把列表重算一遍、选中项归零。这里把原来选中的那一项找回来
       launcher.selectedIndex = Math.max(0, Math.min(selected, launcher.items.length - 1));
     } catch (error) {
-      await warn(`皮肤 ${skin.name} 重新加载不了：${describe(error)}（保持原样，改好了会再试）`);
+      failure = `皮肤 ${skin.name} 重新加载不了：${describe(error)}（保持原样，改好了会再试）`;
+      await warn(failure);
       if (next) source.release(next);
       // 清单读不出来的时候原来那套还挂着，什么都不用做；模板挂不上的时候面板已经空了，把原来那套重新挂上
       if (!view) await applySkin(skin).catch(() => {});
+      await report();
       return;
     }
     await bridge.log(`reload：皮肤 ${skin.name} 用了 ${Math.round(performance.now() - started)} 毫秒`);
@@ -194,7 +230,8 @@ export function createEngine(options: EngineOptions): Engine {
       return await source.loadSkin(name);
     } catch (error) {
       const who = !first && name === DEFAULT_SKIN ? "默认皮肤也" : `皮肤 ${name} `;
-      await warn(`${who}加载不了：${describe(error)}`);
+      failure = `${who}加载不了：${describe(error)}`;
+      await warn(failure);
       return null;
     }
   }
@@ -253,8 +290,34 @@ export function createEngine(options: EngineOptions): Engine {
       // 宽度变了说明换了皮肤。面板这会儿要是正显示着，它的左边不会动，看起来就偏到一边去了
       if (widthChanged) await bridge.centerPanel();
     }
-    const mask = await buildHitMask(container, width, height, skin.manifest.hitThreshold ?? 0.5);
-    await bridge.setHitMask(width, height, encodeRuns(mask));
+    const masks = await buildHitMask(container, width, height, skin.manifest.hitThreshold ?? 0.5);
+    regions = masks.regions;
+    brokenImages = masks.brokenImages;
+    await bridge.setHitMask(width, height, encodeRuns(masks.mask));
+    overlay.update(masks.mask, width, height, [...container.querySelectorAll("[data-hit-always]")].map((element) => element.getBoundingClientRect()));
+    await report();
+  }
+
+  /**
+   * 体检当前这套皮肤。结果打日志；有错误、或者正在开发皮肤时，显示在面板上。
+   * 警告只在开发皮肤时才显示：平时用的皮肤带点小毛病，不该一直挂着一条红提示。
+   */
+  async function report(): Promise<void> {
+    if (!view) {
+      hideIssues(overlayHost);
+      return;
+    }
+    const issues: SkinIssue[] = await inspectSkin(skin, container, regions, brokenImages, size.width, size.height);
+    const summary = issues.map((issue) => `[${issue.level}] ${issue.message}`).join("\n");
+    if (summary !== lastIssues) {
+      lastIssues = summary;
+      for (const issue of issues) await bridge.log(`皮肤问题 [${issue.level}]：${issue.message}`);
+    }
+    const visible = [...(failure ? [{ level: "error" as const, message: failure }] : []), ...issues].filter(
+      (issue) => issue.level === "error" || devSkin !== null,
+    );
+    if (visible.length > 0) showIssues(overlayHost, skin.name, visible);
+    else hideIssues(overlayHost);
   }
 
   /** 内容或窗口大小变了之后调用。合并到下一帧再算，这期间不管变几次都只算一次 */
@@ -279,6 +342,8 @@ export function createEngine(options: EngineOptions): Engine {
     resizeObserver = null;
     if (held) source.release(held);
     held = null;
+    overlay.dispose();
+    hideIssues(overlayHost);
     view?.unmount();
     view = null;
   }

@@ -16,29 +16,40 @@ type Sides = [number, number, number, number];
 
 const imageCache = new Map<string, Promise<ImageData>>();
 
-export async function buildHitMask(scope: ParentNode, width: number, height: number, threshold: number): Promise<Uint8Array> {
-  const mask = new Uint8Array(width * height);
+export interface HitMasks {
+  /** 交给 Rust 的那一张：data-hit 的区域，加上 data-hit-always 的元素 */
+  mask: Uint8Array;
+  /** 只有 data-hit 元素画出来的部分，也就是皮肤真正画了轮廓的地方 */
+  regions: Uint8Array;
+  /** 加载不了的轮廓图。对应的区域已经退回到按矩形算，由皮肤体检报给作者 */
+  brokenImages: string[];
+}
+
+export async function buildHitMask(scope: ParentNode, width: number, height: number, threshold: number): Promise<HitMasks> {
+  const regions = new Uint8Array(width * height);
+  const brokenImages: string[] = [];
 
   for (const element of scope.querySelectorAll<HTMLElement>("[data-hit]")) {
     const style = getComputedStyle(element);
     const source = imageUrl(style.borderImageSource);
     if (!source) {
-      paintBox(mask, element, style, width, height);
+      paintBox(regions, element, style, width, height);
       continue;
     }
     try {
-      await paintImage(mask, element, style, source, width, height, threshold);
+      await paintImage(regions, element, style, source, width, height, threshold);
     } catch (error) {
       // 图片读不了也不能让这块区域点不了，退回到按矩形算
-      console.warn(`命中区域的图片 ${source} 读不了，改按矩形算：${String(error)}`);
-      paintBox(mask, element, style, width, height);
+      brokenImages.push(source);
+      paintBox(regions, element, style, width, height);
     }
   }
 
+  const mask = regions.slice();
   for (const element of scope.querySelectorAll<HTMLElement>("[data-hit-always]")) {
     paintBox(mask, element, getComputedStyle(element), width, height);
   }
-  return mask;
+  return { mask, regions, brokenImages };
 }
 
 /** 游程编码：从 0 开始，依次是“非实体的长度、实体的长度、非实体的长度……”，传给 Rust 时比整张掩码小得多 */
@@ -60,12 +71,13 @@ export function encodeRuns(mask: Uint8Array): number[] {
 }
 
 /** 计算样式里的 border-image-source 形如 url("…/panel@2x.png")；不是图片就返回 null */
-function imageUrl(source: string): string | null {
+export function imageUrl(source: string): string | null {
   const match = /^url\((['"]?)(.*?)\1\)$/i.exec(source.trim());
   return match ? match[2] : null;
 }
 
-function alphaOf(url: string): Promise<ImageData> {
+/** 读一张图片每个像素的 alpha。图片读不了就抛出异常 */
+export function loadImageAlpha(url: string): Promise<ImageData> {
   let pending = imageCache.get(url);
   if (!pending) {
     pending = (async () => {
@@ -139,7 +151,7 @@ async function paintImage(mask: Uint8Array, element: HTMLElement, style: CSSStyl
   const rect = element.getBoundingClientRect();
   if (rect.width <= 0 || rect.height <= 0) return;
 
-  const image = await alphaOf(url);
+  const image = await loadImageAlpha(url);
   const slice = slices(style.borderImageSlice, image);
   const band = bands(style.borderImageWidth, slice, rect);
   const limit = threshold * 255;

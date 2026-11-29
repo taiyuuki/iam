@@ -59,6 +59,8 @@ export interface Bridge {
   /** 面板被唤出。at 是 Rust 侧按下快捷键的时刻（Unix 时间毫秒），用来量“从按键到画面更新”要多久 */
   onShow(handler: (at: number) => void): Promise<UnlistenFn>;
   onHide(handler: () => void): Promise<UnlistenFn>;
+  /** 正在开发的皮肤（pnpm skin dev）。没在开发就是 null */
+  skinDev(): Promise<string | null>;
   /** 开发皮肤时（pnpm skin dev），这套皮肤的文件被改了。参数是皮肤名 */
   onSkinChanged(handler: (name: string) => void): Promise<UnlistenFn>;
 }
@@ -70,6 +72,7 @@ export function createTauriBridge(): Bridge {
     getHotkey: () => invoke<string>("get_hotkey"),
     getConfig: () => invoke<LauncherConfig>("get_config"),
     setSkin: (name) => invoke<void>("set_skin", { name }),
+    skinDev: () => invoke<string | null>("skin_dev"),
 
     listExternalSkins: () => invoke<ExternalSkinInfo[]>("list_external_skins"),
     readExternalSkinManifest: (name) => invoke<string>("read_external_skin_manifest", { name }),
