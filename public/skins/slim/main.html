@@ -1,0 +1,45 @@
+<!--
+  第三套皮肤。只用后来加的能力写成，引擎没有为它改过代码：
+    - 跟着光标出现（清单里的 window.placement），窄，偏向算式和网址
+    - 出入场动画：挂在根元素的 data-visible 上，时长用 --launcher-enter / --launcher-leave（来自清单里的 transitions）
+    - 设置项（清单里的 settings）：强调色、不透明度，皮肤里用 var(--skin-accent)、var(--skin-opacity)
+    - 按类型的插槽 #item-calc：算式的结果单独一种样子；别的类型走 #item
+    - 皮肤自己的按钮（清空）：launcher.clear() 之后调 launcher.focus()，焦点回到搜索框
+    - launcher.platform：回车的叫法跟着系统走
+    - 轮廓图和九宫格的样式由 scripts/gen-skin-images.mjs 按 shapes.json 生成（shapes.css），这里 @import 进来
+-->
+<div class="slim">
+  <div class="slim-bg" data-hit></div>
+
+  <div class="slim-content">
+    <div class="query">
+      <span class="prompt" aria-hidden="true">❯</span>
+      <launcher-input placeholder="算式、网址，或者 g 关键词" />
+      <span v-if="launcher.query" class="clear" role="button" @click="launcher.clear(); launcher.focus()">清空</span>
+    </div>
+
+    <result-list class="slim-list">
+      <template #item-calc="{ item }">
+        <span class="kind" data-kind="calc">算式</span>
+        <span class="calc">{{ item.title }}</span>
+        <span class="after">{{ launcher.platform === "macos" ? "⏎" : "Enter" }} 复制</span>
+      </template>
+      <template #item="{ item, index }">
+        <span class="num">{{ index + 1 }}</span>
+        <span class="glyph">{{ item.icon || "·" }}</span>
+        <span class="title">{{ item.title }}</span>
+        <span class="kind">{{ { url: "链接", search: "搜索", command: "命令" }[item.type] }}</span>
+      </template>
+      <template #empty>
+        <span class="empty">没有匹配“{{ launcher.query }}”的内容</span>
+      </template>
+    </result-list>
+
+    <div class="foot">
+      <span>↑↓ 选择</span>
+      <span>{{ launcher.platform === "macos" ? "⏎" : "Enter" }} 执行</span>
+      <span>Esc 收起</span>
+      <span class="hotkey">{{ launcher.hotkey }} 唤出</span>
+    </div>
+  </div>
+</div>

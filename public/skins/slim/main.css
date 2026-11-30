@@ -1,0 +1,208 @@
+/* 轮廓图的九宫格、边距和本体大小都在 shapes.css 里：它是 scripts/gen-skin-images.mjs 按 shapes.json 生成的 */
+@import "shapes.css";
+
+:root {
+  --skin-fg: #e8eaf0;
+  --skin-fg-dim: #9aa0b4;
+  --skin-accent: #6ee7b7;
+  --skin-opacity: 0.92;
+  --skin-font: system-ui, -apple-system, "PingFang SC", sans-serif;
+  --skin-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+
+/*
+ * 出入场动画。面板跟着光标出现在它的右下方，所以从左上角那一点长出来。
+ * 时长是清单里的 transitions（引擎写成 --launcher-enter / --launcher-leave）。
+ * 离场动画要写在 data-visible 没有的那一侧：它是“去掉 data-visible 之后”才放的。
+ */
+.slim {
+  position: relative;
+  width: var(--launcher-width);
+  color: var(--skin-fg);
+  font: 13px/1.4 var(--skin-font);
+  transform-origin: 0 0;
+  opacity: 0;
+  transform: translate(-8px, -8px) scale(0.96);
+  transition:
+    opacity var(--launcher-leave) ease-in,
+    transform var(--launcher-leave) ease-in;
+}
+
+.slim[data-visible] {
+  opacity: 1;
+  transform: none;
+  transition:
+    opacity var(--launcher-enter) ease-out,
+    transform var(--launcher-enter) cubic-bezier(0.2, 0.9, 0.3, 1.15);
+}
+
+/* 异形背景。不透明度是设置项 */
+.slim-bg {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: var(--skin-opacity);
+}
+
+/* 内容要让开图片四周的透明边距，再留一点自己的 */
+.slim-content {
+  position: relative;
+  box-sizing: border-box;
+  padding:
+    calc(var(--slim-margin-top) + 10px)
+    calc(var(--slim-margin-right) + 12px)
+    calc(var(--slim-margin-bottom) + 10px)
+    calc(var(--slim-margin-left) + 12px);
+}
+
+/* ---- 搜索 ---- */
+
+.query {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 40px;
+}
+
+.prompt {
+  flex: none;
+  color: var(--skin-accent);
+  font: 600 16px/1 var(--skin-mono);
+}
+
+.launcher-input {
+  min-width: 0;
+  font: 15px/1.3 var(--skin-mono);
+  caret-color: var(--skin-accent);
+}
+
+.launcher-input::placeholder {
+  color: var(--skin-fg-dim);
+  font-family: var(--skin-font);
+}
+
+/* 皮肤自己的按钮：清空输入。点了它焦点会落在它上面，所以要调 launcher.focus() */
+.clear {
+  flex: none;
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: rgb(255 255 255 / 0.08);
+  color: var(--skin-fg-dim);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.clear:hover {
+  background: rgb(255 255 255 / 0.16);
+  color: var(--skin-fg);
+}
+
+/* ---- 结果 ---- */
+
+.slim-list {
+  margin: 4px 0;
+}
+
+.result-item {
+  position: relative;
+  gap: 10px;
+  height: 34px;
+  padding: 0 10px;
+  border-radius: 8px;
+}
+
+/* 选中的那一条：左边一道强调色，用 ::before 画 */
+.result-item[data-selected] {
+  background: rgb(255 255 255 / 0.08);
+}
+
+.result-item[data-selected]::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 9px;
+  bottom: 9px;
+  width: 3px;
+  border-radius: 2px;
+  background: var(--skin-accent);
+}
+
+.num {
+  flex: none;
+  width: 14px;
+  color: var(--skin-fg-dim);
+  font: 11px/1 var(--skin-mono);
+  text-align: center;
+}
+
+.result-item[data-selected] .num {
+  color: var(--skin-accent);
+}
+
+.glyph {
+  flex: none;
+  width: 18px;
+  color: var(--skin-fg-dim);
+  font-size: 14px;
+  text-align: center;
+}
+
+.title {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 右侧的标签：这一条是什么 */
+.kind {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: rgb(255 255 255 / 0.08);
+  color: var(--skin-fg-dim);
+  font-size: 10px;
+  line-height: 16px;
+}
+
+.kind[data-kind="calc"] {
+  background: color-mix(in srgb, var(--skin-accent) 22%, transparent);
+  color: var(--skin-accent);
+}
+
+/* 算式的结果（#item-calc）：大号的等宽字 */
+.calc {
+  flex: 1;
+  min-width: 0;
+  font: 500 18px/1 var(--skin-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.after {
+  flex: none;
+  color: var(--skin-fg-dim);
+  font-size: 11px;
+}
+
+.empty {
+  display: block;
+  padding: 22px 0;
+  color: var(--skin-fg-dim);
+  text-align: center;
+}
+
+/* ---- 页脚 ---- */
+
+.foot {
+  display: flex;
+  gap: 14px;
+  height: 26px;
+  color: var(--skin-fg-dim);
+  font-size: 11px;
+}
+
+.hotkey {
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+}

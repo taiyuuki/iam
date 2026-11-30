@@ -1,0 +1,33 @@
+[
+  {
+    "name": "slim",
+    "selector": ".slim-bg",
+    "margin": {
+      "top": 18,
+      "right": 22,
+      "bottom": 22,
+      "left": 22
+    },
+    "body": [
+      376,
+      120
+    ],
+    "radii": {
+      "tl": 22,
+      "tr": 8,
+      "br": 22,
+      "bl": 8
+    },
+    "color": [
+      22,
+      24,
+      32
+    ],
+    "alpha": 1,
+    "shadow": {
+      "sigma": 7,
+      "offsetY": 8,
+      "alpha": 0.3
+    }
+  }
+]
