@@ -1,0 +1,22 @@
+[
+  {
+    "name": "bar",
+    "selector": ".bar",
+    "margin": { "top": 22, "right": 30, "bottom": 22, "left": 30 },
+    "body": [368, 56],
+    "radii": { "tl": 18, "tr": 18, "br": 18, "bl": 18 },
+    "color": [252, 252, 254],
+    "alpha": 0.94,
+    "shadow": { "sigma": 6, "offsetY": 5, "alpha": 0.2 }
+  },
+  {
+    "name": "card",
+    "selector": ".card",
+    "margin": { "top": 22, "right": 30, "bottom": 26, "left": 30 },
+    "body": [368, 96],
+    "radii": { "tl": 20, "tr": 20, "br": 20, "bl": 20 },
+    "color": [255, 255, 255],
+    "alpha": 0.96,
+    "shadow": { "sigma": 7, "offsetY": 7, "alpha": 0.2 }
+  }
+]

@@ -1,3 +1,7 @@
+/* 异形背景的九宫格（切片值、边框宽度），还有图片的边距和本体的大小，都在 shapes.css 里：
+   它是 scripts/gen-skin-images.mjs 按 shapes.json 生成的，这里只要引进来 */
+@import "shapes.css";
+
 :root {
   --skin-fg: #eef1f8;
   --skin-fg-dim: #aeb6c9;
@@ -12,23 +16,24 @@
   font: 14px/1.4 var(--skin-font);
 }
 
-/* 异形背景。切片值是图片像素（2x 图），宽度是 CSS 像素，两个数都来自 scripts/gen-skin-images.mjs 的输出。
-   stretch 让中间区域随内容高度拉伸，四角和四边（包括尾巴、缺口）保持原样。 */
+/* 异形背景。stretch 让中间区域随内容高度拉伸，四角和四边（包括尾巴、缺口）保持原样 */
 .panel-bg {
   position: absolute;
   inset: 0;
   pointer-events: none;
-  border: 92px 56px 66px 66px solid transparent;
-  border-image: url("assets/panel@2x.png") 184 112 132 132 fill / 92px 56px 66px 66px stretch;
 }
 
 /* 内容要待在本体里：先让开皮肤图里本体之外的部分（四周的阴影边距、底部的尾巴），再留自己的内边距 */
 .panel-content {
   position: relative;
   box-sizing: border-box;
-  padding: calc(36px + 18px) calc(36px + 30px) calc(30px + 36px + 14px) calc(36px + 24px);
-  /* 再矮的话九宫格的中间区域会被压扁，所以内容区至少这么高 */
-  min-height: calc(2 * 36px + 220px + 30px);
+  padding:
+    calc(var(--panel-margin-top) + 18px)
+    calc(var(--panel-margin-right) + 30px)
+    calc(var(--panel-tail) + var(--panel-margin-bottom) + 36px + 14px)
+    calc(var(--panel-margin-left) + 24px);
+  /* 再矮的话九宫格的中间区域会被压扁，所以内容区至少这么高：本体的高度，加上上下的透明边距和尾巴 */
+  min-height: calc(var(--panel-body-height) + var(--panel-margin-top) + var(--panel-margin-bottom) + var(--panel-tail));
 }
 
 .search {

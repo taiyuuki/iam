@@ -1,0 +1,41 @@
+/* 这个文件是 scripts/gen-skin-images.mjs 从 shapes.json 生成的，不要手改：改 shapes.json，再运行它 */
+:root {
+  /* bar：图片四周的透明边距、本体的大小 */
+  --bar-margin-top: 22px;
+  --bar-margin-right: 30px;
+  --bar-margin-bottom: 22px;
+  --bar-margin-left: 30px;
+  --bar-body-width: 368px;
+  --bar-body-height: 56px;
+  --bar-slice-top: 40px;
+  --bar-slice-right: 48px;
+  --bar-slice-bottom: 40px;
+  --bar-slice-left: 48px;
+
+  /* card：图片四周的透明边距、本体的大小 */
+  --card-margin-top: 22px;
+  --card-margin-right: 30px;
+  --card-margin-bottom: 26px;
+  --card-margin-left: 30px;
+  --card-body-width: 368px;
+  --card-body-height: 96px;
+  --card-slice-top: 42px;
+  --card-slice-right: 50px;
+  --card-slice-bottom: 46px;
+  --card-slice-left: 50px;
+}
+
+/* bar：切片值是图片像素（2x 图），宽度是逻辑像素 */
+.bar {
+  border: 0 solid transparent;
+  border-width: 40px 48px 40px 48px;
+  border-image: url("assets/bar@2x.png") 80 96 80 96 fill / 40px 48px 40px 48px stretch;
+}
+
+/* card：切片值是图片像素（2x 图），宽度是逻辑像素 */
+.card {
+  border: 0 solid transparent;
+  border-width: 42px 50px 46px 50px;
+  border-image: url("assets/card@2x.png") 84 100 92 100 fill / 42px 50px 46px 50px stretch;
+}
+

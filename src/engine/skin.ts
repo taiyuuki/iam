@@ -2,7 +2,7 @@
  * 皮肤包：一个目录，里面有三样东西。
  *   skin.json   清单：名字、面向的引擎版本、窗口的尺寸和摆放、设置项、每个界面的入口文件
  *   main.html   “主面板”的模板。它是一个 Vue 模板，用 <launcher-input>、<result-list> 放置功能模块
- *   main.css    这个界面的样式
+ *   main.css    这个界面的样式。里面的 @import "x.css" 会在读进来的时候展开，所以可以分成几个文件（比如生成的 shapes.css）
  * 图片等资源放在同一个目录里，模板和样式用相对路径引用。
  *
  * 现在皮肤都打包在前端资源的 skins/ 目录下，skins/index.json 列出所有皮肤的名字。
@@ -260,6 +260,32 @@ export async function listBuiltinSkins(): Promise<SkinManifest[]> {
     .sort((a, b) => Number(b.name === DEFAULT_SKIN) - Number(a.name === DEFAULT_SKIN));
 }
 
+/**
+ * 读一份样式，把里面的 @import "x.css" 换成那个文件的内容。
+ * 皮肤可以把生成的、或者几段共用的样式单独放一个文件再引进来（比如 shapes.css）。
+ *
+ * 只认最简单的写法：引号里的相对路径，后面直接跟分号。带媒体查询的、指向外部地址的、以 / 开头的都原样留给浏览器。
+ * readFile 读不到就抛出异常；循环引用、绕回自己的那一处按空文件算。
+ */
+export async function expandImports(file: string, readFile: (path: string) => string | Promise<string>, trail: string[] = []): Promise<string> {
+  const css = await readFile(file);
+  const ancestors = [...trail, file];
+  const pieces: string[] = [];
+  let last = 0;
+  for (const match of css.matchAll(/@import\s+(?:url\(\s*)?(["'])([^"')]+)\1\s*\)?\s*;/g)) {
+    const path = match[2].trim();
+    pieces.push(css.slice(last, match.index));
+    last = match.index + match[0].length;
+    if (/^(data:|https?:|\/)/.test(path)) {
+      pieces.push(match[0]);
+    } else if (!ancestors.includes(path)) {
+      pieces.push(await expandImports(path, readFile, ancestors));
+    }
+  }
+  pieces.push(css.slice(last));
+  return pieces.join("");
+}
+
 /** 把一套内置皮肤读进来：清单、模板、样式。模板语法对不对要等渲染的时候才知道 */
 export async function loadBuiltinSkin(name: string): Promise<Skin> {
   const manifest = await loadBuiltinManifest(name);
@@ -267,7 +293,7 @@ export async function loadBuiltinSkin(name: string): Promise<Skin> {
 
   const [template, css] = await Promise.all([
     fetchText(base + manifest.surfaces.main.template),
-    fetchText(base + manifest.surfaces.main.style),
+    expandImports(manifest.surfaces.main.style, (path) => fetchText(base + path)),
   ]);
   const missing = missingModule(template);
   if (missing) throw new Error(`皮肤 ${name} 的模板里没有 ${missing}`);
@@ -413,7 +439,7 @@ async function loadExternal(info: ExternalSkinInfo, bridge: ExternalSkinReader):
       title: manifest.title,
       manifest,
       template: rewriteAssets(rawTemplate, resolve),
-      css: rewriteAssets(text(manifest.surfaces.main.style), resolve),
+      css: rewriteAssets(await expandImports(manifest.surfaces.main.style, text), resolve),
       dispose: release,
     };
   } catch (error) {

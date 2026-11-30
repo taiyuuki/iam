@@ -1,0 +1,14 @@
+[
+  {
+    "name": "panel",
+    "selector": ".panel-bg",
+    "margin": { "top": 36, "right": 36, "bottom": 36, "left": 36 },
+    "body": [480, 220],
+    "radii": { "tl": 30, "tr": 12, "br": 24, "bl": 8 },
+    "tail": { "x": 64, "half": 18, "len": 30, "overlap": 6, "round": 3 },
+    "notch": { "y": 34, "r": 20 },
+    "color": [35, 43, 61],
+    "alpha": 0.78,
+    "shadow": { "sigma": 9, "offsetY": 12, "alpha": 0.38 }
+  }
+]

@@ -1,0 +1,23 @@
+/* 这个文件是 scripts/gen-skin-images.mjs 从 shapes.json 生成的，不要手改：改 shapes.json，再运行它 */
+:root {
+  /* panel：图片四周的透明边距、本体的大小、伸出去的尾巴 */
+  --panel-margin-top: 36px;
+  --panel-margin-right: 36px;
+  --panel-margin-bottom: 36px;
+  --panel-margin-left: 36px;
+  --panel-body-width: 480px;
+  --panel-body-height: 220px;
+  --panel-tail: 30px;
+  --panel-slice-top: 92px;
+  --panel-slice-right: 56px;
+  --panel-slice-bottom: 66px;
+  --panel-slice-left: 66px;
+}
+
+/* panel：切片值是图片像素（2x 图），宽度是逻辑像素 */
+.panel-bg {
+  border: 0 solid transparent;
+  border-width: 92px 56px 66px 66px;
+  border-image: url("assets/panel@2x.png") 184 112 132 132 fill / 92px 56px 66px 66px stretch;
+}
+

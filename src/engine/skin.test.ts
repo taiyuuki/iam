@@ -1,9 +1,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+// @ts-expect-error 类型检查不看 scripts 里的 .mjs
+import { buildSkin } from "../../scripts/gen-skin-images.mjs";
 import type { ExternalSkinInfo, SkinFiles } from "./bridge";
 import {
   createSkinSource,
   decodeBase64,
   ENGINE_VERSION,
+  expandImports,
   FALLBACK_SKIN,
   listBuiltinSkins,
   loadBuiltinSkin,
@@ -232,6 +235,22 @@ describe("loadBuiltinSkin", () => {
     expect(skin.css).toBe(".panel { background: url(/skins/demo/assets/a.png); }");
   });
 
+  it("样式里的 @import 展开成那个文件的内容，里面的资源路径也一起改写", async () => {
+    serve({
+      "/skins/demo/skin.json": JSON.stringify(MANIFEST),
+      "/skins/demo/main.html": TEMPLATE,
+      "/skins/demo/main.css": '@import "shapes.css";\n.panel { width: 10px; }',
+      "/skins/demo/shapes.css": '.panel-bg { border-image: url("assets/panel@2x.png") 184 fill / 92px stretch; }',
+    });
+    const skin = await loadBuiltinSkin("demo");
+    expect(skin.css).toBe(
+      '.panel-bg { border-image: url("/skins/demo/assets/panel@2x.png") 184 fill / 92px stretch; }\n.panel { width: 10px; }',
+    );
+    // 引进来的文件没有：和别的文件一样加载不了
+    serve({ "/skins/demo/skin.json": JSON.stringify(MANIFEST), "/skins/demo/main.html": TEMPLATE, "/skins/demo/main.css": '@import "missing.css";' });
+    await expect(loadBuiltinSkin("demo")).rejects.toThrow("/skins/demo/missing.css：HTTP 404");
+  });
+
   it.each([
     ["没有输入框", "<div><result-list /></div>", "<launcher-input>"],
     ["没有结果列表", "<div><launcher-input /></div>", "<result-list>"],
@@ -262,6 +281,7 @@ describe("内置皮肤（public/skins）", () => {
   // 拿到的是模块对象，内容在 default 上：JSON 已经解析好，模板和样式（?raw）是原文
   const index = import.meta.glob<{ default: string[] }>("../../public/skins/index.json", { eager: true });
   const manifests = import.meta.glob<{ default: Record<string, unknown> }>("../../public/skins/*/skin.json", { eager: true });
+  const shapeLists = import.meta.glob<{ default: unknown[] }>("../../public/skins/*/shapes.json", { eager: true });
   const texts = import.meta.glob<{ default: string }>("../../public/skins/*/*.{html,css}", { eager: true, query: "?raw" });
   const assets = Object.keys(import.meta.glob("../../public/skins/*/assets/*"));
   const names = index["../../public/skins/index.json"].default;
@@ -276,6 +296,15 @@ describe("内置皮肤（public/skins）", () => {
     expect(names).toContain("default");
   });
 
+  /** 一份样式，加上它 @import 进来的那些文件的内容 */
+  function withImports(name: string, file: string, chain: string[] = []): string {
+    const text = texts[`../../public/skins/${name}/${file}`]?.default;
+    expect(text, `${name} 缺文件 ${file}`).toBeTypeOf("string");
+    const imports = [...text.matchAll(/@import\s+(["'])([^"']+)\1\s*;/g)].map((match) => match[2]);
+    for (const path of imports) expect(chain, `${name} 的 ${file} 和 ${path} 循环引用`).not.toContain(path);
+    return [text, ...imports.map((path) => withImports(name, path, [...chain, file]))].join("\n");
+  }
+
   it.each(names)("%s：清单、必填模块、引用的资源都没问题", (name) => {
     const dir = `../../public/skins/${name}/`;
     const manifest = validate(manifests[`${dir}skin.json`].default, name);
@@ -283,10 +312,22 @@ describe("内置皮肤（public/skins）", () => {
       const text = texts[dir + file]?.default;
       expect(text, `${name} 缺文件 ${file}`).toBeTypeOf("string");
       if (file === manifest.surfaces.main.template) expect(missingModule(text)).toBeNull();
-      for (const path of referenced(text, name)) {
+      for (const path of referenced(withImports(name, file), name)) {
         expect(assets, `${name} 的 ${file} 引用了不存在的 ${path}`).toContain(`../../public/skins/${name}${path}`);
       }
     }
+  });
+
+  it.each(names)("%s：shapes.css 和重新生成的一致", (name) => {
+    const dir = `../../public/skins/${name}/`;
+    const described = shapeLists[`${dir}shapes.json`]?.default;
+    const generated = texts[`${dir}shapes.css`]?.default;
+    // 没有形状的皮肤不用有这两个文件；有其中一个就得有另一个
+    expect(described !== undefined).toBe(generated !== undefined);
+    if (!described || !generated) return;
+    expect(generated).toBe(buildSkin(described).css);
+    // 内置皮肤的主样式一定要把它引进来，不然九宫格的样式就没生效
+    expect(texts[`${dir}main.css`]?.default).toContain('@import "shapes.css"');
   });
 });
 
@@ -335,6 +376,22 @@ describe("外部皮肤（createSkinSource）", () => {
     const names = (await source.listSkins()).map((manifest) => manifest.name);
     expect(names).toEqual(["default", "split", "hello"]);
     expect(console.warn).toHaveBeenCalledWith("外部皮肤 split 和内置的皮肤重名，不用它");
+  });
+
+  it("外部皮肤的 @import 也展开：从同一套皮肤里找那个文件", async () => {
+    serve({ "/skins/index.json": '["default"]', "/skins/default/skin.json": JSON.stringify(MANIFEST) });
+    const create = vi.spyOn(URL, "createObjectURL");
+    const { source } = externalSkins({
+      shapes: files([
+        ["skin.json", JSON.stringify({ ...MANIFEST, name: "shapes", title: "带形状" })],
+        ["main.html", TEMPLATE],
+        ["main.css", '@import "shapes.css";\n.panel { width: 10px; }'],
+        ["shapes.css", ".panel-bg { background: url(\"assets/bg.png\"); }"],
+        ["assets/bg.png", "iVBORw0KGgo="],
+      ]),
+    });
+    const skin = await source.loadSkin("shapes");
+    expect(skin.css).toBe(`.panel-bg { background: url("${create.mock.results[0].value}"); }\n.panel { width: 10px; }`);
   });
 
   it("清单不合法的外部皮肤跳过；Rust 那边列不出来就当没有", async () => {
@@ -419,5 +476,44 @@ describe("外部皮肤（createSkinSource）", () => {
   it("rewriteAssets 也可以用一个函数来解析相对路径", () => {
     const resolved = rewriteAssets('url(assets/a.png) src="b.svg" href="https://x.y/c.css"', (path) => `blob:${path}`);
     expect(resolved).toBe('url(blob:assets/a.png) src="blob:b.svg" href="https://x.y/c.css"');
+  });
+});
+
+describe("expandImports（样式里的 @import）", () => {
+  const files: Record<string, string> = {
+    "a.css": '@import "b.css";\n.a {}',
+    "b.css": "@import url('c.css');\n.b {}",
+    "c.css": ".c {}",
+    "twice.css": '@import "c.css";\n@import "c.css";',
+    "loop.css": '@import "a.css";\n@import "loop.css";\n@import "c.css";',
+    "keep.css": '@import "https://example.com/x.css";\n@import "/abs.css";\n@import "print.css" print;\n@import url(unquoted.css);',
+  };
+  const read = (path: string): string => {
+    if (!(path in files)) throw new Error(`没有 ${path}`);
+    return files[path];
+  };
+
+  it("一层层展开，写在哪一行就换在哪一行；同一个文件引进两次就出现两次", async () => {
+    expect(await expandImports("a.css", read)).toBe(".c {}\n.b {}\n.a {}");
+    expect(await expandImports("twice.css", read)).toBe(".c {}\n.c {}");
+  });
+
+  it("循环引用：绕回已经读过的文件的那一处按空文件算，别的照常展开", async () => {
+    // loop -> a -> b -> c，然后 loop 引自己（空），再引 c
+    expect(await expandImports("loop.css", read)).toBe(".c {}\n.b {}\n.a {}\n\n.c {}");
+    files["ring.css"] = '@import "b.css";\n.ring {}';
+    files["b.css"] = '@import "ring.css";\n.b {}';
+    // b 引 ring、ring 引 b：从 b 进去，ring 里的 b 按空文件算（那一行空着，样式不在乎）
+    expect(await expandImports("b.css", read)).toBe("\n.ring {}\n.b {}");
+  });
+
+  it("外部地址、绝对路径、带媒体查询的、没加引号的：原样留着，交给浏览器", async () => {
+    expect(await expandImports("keep.css", read)).toBe(files["keep.css"]);
+  });
+
+  it("要的文件没有就抛出异常", async () => {
+    files["gone.css"] = '@import "nope.css";';
+    await expect(expandImports("gone.css", read)).rejects.toThrow("没有 nope.css");
+    await expect(expandImports("nothing.css", read)).rejects.toThrow("没有 nothing.css");
   });
 });
