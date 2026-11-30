@@ -1,20 +1,37 @@
 /**
  * 皮肤体检：皮肤挂上之后检查一遍，把写皮肤时容易踩的坑找出来。这里只负责“找出问题、说清楚”，怎么显示由引擎决定。
  *
- * 检查两类东西：
- *   - 不用看布局的：模板的标签配不配对、轮廓图能不能加载
+ * 检查三类东西：
+ *   - 不用看布局的：模板的标签配不配对、轮廓图能不能加载、离场动画和清单里的预算对不对得上
  *   - 要看布局的：交互元素有没有伸出轮廓、有没有超出窗口、九宫格的边框是不是比元素还大
- * 后一类只有在真实的浏览器里才有意义：测试环境没有布局，量出来的尺寸都是 0，这些检查在那里等于没做。
+ *   - 要在面板藏着的时候看的：皮肤上的动画关不关得掉（引擎要关掉动画、按完全显示的样子量布局）
+ * 要看布局的只有在真实的浏览器里才有意义：测试环境没有布局，量出来的尺寸都是 0，这些检查在那里等于没做。
  */
 
-import { bands, imageUrl, loadImageAlpha, slices } from "./hitMask";
-import type { Skin } from "./skin";
+import { bands, imageUrl, loadedAlpha, slices } from "./hitMask";
+import type { LeaveVerdict } from "./motion";
+import { MAX_TRANSITION_MS, type Skin } from "./skin";
 
 export type IssueLevel = "error" | "warning";
 
 export interface SkinIssue {
   level: IssueLevel;
   message: string;
+}
+
+/** 体检要看的东西，都是引擎手上的：窗口多大、皮肤声明的轮廓、离场动画的结论…… */
+export interface SkinState {
+  /** 窗口的逻辑尺寸 */
+  width: number;
+  height: number;
+  /** 只有 data-hit 元素的那张掩码（见 hitMask 的 HitMasks） */
+  regions: Uint8Array;
+  /** 加载不了的轮廓图 */
+  brokenImages: string[];
+  /** 最近一次离场的结论（见 motion 的 LeaveVerdict） */
+  leave: LeaveVerdict;
+  /** 面板藏着、引擎关动画量布局时没关掉的元素 */
+  unfrozen: string[];
 }
 
 /** HTML 里可以不写闭合标签的元素 */
@@ -83,7 +100,7 @@ interface Rect {
 }
 
 /** 元素叫什么：标签名加上类名，比如 div.panel-bg */
-function describe(element: Element): string {
+export function describe(element: Element): string {
   const classes = element.classList.length ? `.${[...element.classList].join(".")}` : "";
   return element.tagName.toLowerCase() + classes;
 }
@@ -103,17 +120,11 @@ function span(values: number[]): string {
 }
 
 /**
- * 体检。regions 是只有 data-hit 元素的那张掩码（见 hitMask 的 HitMasks），brokenImages 是加载不了的轮廓图。
- * width、height 是窗口的逻辑尺寸。
+ * 体检。要看的东西都在 state 里（见 SkinState）。
+ * 这里不看图、不等任何东西：调用方要把它和画掩码紧挨着做，两步看到的才是同一帧的布局。
  */
-export async function inspectSkin(
-  skin: Skin,
-  container: HTMLElement,
-  regions: Uint8Array,
-  brokenImages: string[],
-  width: number,
-  height: number,
-): Promise<SkinIssue[]> {
+export function inspectSkin(skin: Skin, container: HTMLElement, state: SkinState): SkinIssue[] {
+  const { width, height, regions, brokenImages } = state;
   const issues: SkinIssue[] = [];
 
   for (const problem of unbalancedTags(skin.template)) {
@@ -121,6 +132,30 @@ export async function inspectSkin(
   }
   if (brokenImages.length > 0) {
     issues.push({ level: "error", message: `这些轮廓图加载不了，对应的区域改成按矩形算点击了：${[...new Set(brokenImages)].join("、")}` });
+  }
+  // 离场动画和清单里的预算对不对得上。结论是引擎在面板收起时看动画有没有在放得出的，不是读 CSS 读出来的
+  const budget = skin.manifest.transitions.leave;
+  if (state.leave === "cut") {
+    issues.push({
+      level: "warning",
+      message: `离场动画没放完面板就收起了：transitions.leave 是 ${budget} 毫秒，动画比它长。把 leave 调大（最多 ${MAX_TRANSITION_MS}），或者把动画改短`,
+    });
+  } else if (state.leave === "silent") {
+    issues.push({
+      level: "warning",
+      message: `transitions.leave 是 ${budget} 毫秒，但皮肤没有离场动画：面板会原地停 ${budget} 毫秒再消失。要么在 data-visible 去掉时写一段过渡，要么把 leave 设成 0`,
+    });
+  } else if (state.leave === "undeclared") {
+    issues.push({
+      level: "warning",
+      message: `皮肤有离场动画，但 transitions.leave 是 0：面板直接消失，动画放不出来。把 leave 设成不小于动画的时间（最多 ${MAX_TRANSITION_MS}）`,
+    });
+  }
+  if (state.unfrozen.length > 0) {
+    issues.push({
+      level: "warning",
+      message: `这些元素上的动画关不掉（transition 或 animation 写成了 !important）：面板藏着的时候引擎要关掉动画、按完全显示的样子量布局，它们不配合，窗口尺寸和点击区域可能差一个位移或者缩放：${state.unfrozen.join("、")}`,
+    });
   }
 
   const hits = [...container.querySelectorAll<HTMLElement>("[data-hit]")];
@@ -133,7 +168,7 @@ export async function inspectSkin(
     const style = getComputedStyle(element);
     const url = imageUrl(style.borderImageSource);
     if (!url) continue;
-    const image = await loadImageAlpha(url).catch(() => null);
+    const image = loadedAlpha(url);
     const rect = element.getBoundingClientRect();
     if (!image || rect.width <= 0 || rect.height <= 0) continue;
     const band = bands(style.borderImageWidth, slices(style.borderImageSlice, image), rect);

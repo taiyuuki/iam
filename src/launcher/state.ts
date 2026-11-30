@@ -30,6 +30,8 @@ export interface Launcher {
   hide(): Promise<void>;
   /** 清空输入 */
   clear(): void;
+  /** 把焦点放回搜索框。皮肤里自己放了按钮，点完之后调它，接着打字才打得进去 */
+  focus(): void;
 }
 
 /** 改状态的函数。给引擎用，不给皮肤 */
@@ -48,6 +50,8 @@ export interface LauncherOptions {
   actions: LauncherActions;
   /** 结果最多列几条。皮肤自己的上限可能不一样，所以每次问一遍 */
   resultLimit?(): number;
+  /** 把焦点放回搜索框。搜索框在页面的哪里只有引擎知道 */
+  focus?(): void;
 }
 
 export function createLauncher(options: LauncherOptions): { launcher: Launcher; controls: LauncherControls } {
@@ -75,6 +79,7 @@ export function createLauncher(options: LauncherOptions): { launcher: Launcher; 
 
     hide: () => actions.hide(),
     clear: () => setQuery(""),
+    focus: () => options.focus?.(),
   });
 
   function setQuery(query: string): void {

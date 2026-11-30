@@ -9,12 +9,17 @@
  *
  * 这张掩码会交给 Rust：窗口一旦开始忽略鼠标事件，网页就收不到鼠标移动了，
  * 得由 Rust 按光标位置查掩码，再决定要不要忽略鼠标事件。
+ *
+ * 读轮廓图是要等的，量布局却必须一口气量完：中间一等，页面可能刚好重排，前后量的就不是同一帧了。
+ * 所以分成两步：先 preloadHitImages 把图都读进来，之后 buildHitMask 是同步的，调用方可以把它和别的测量紧挨着做。
  */
 
 /** 上、右、下、左 */
 type Sides = [number, number, number, number];
 
 const imageCache = new Map<string, Promise<ImageData>>();
+/** 已经读进来的轮廓图，之后再用就不用等了 */
+const loaded = new Map<string, ImageData>();
 
 export interface HitMasks {
   /** 交给 Rust 的那一张：data-hit 的区域，加上 data-hit-always 的元素 */
@@ -25,24 +30,35 @@ export interface HitMasks {
   brokenImages: string[];
 }
 
-export async function buildHitMask(scope: ParentNode, width: number, height: number, threshold: number): Promise<HitMasks> {
+/**
+ * 把 data-hit 元素用到的轮廓图都读进来。读完之后 buildHitMask 就是同步的了。
+ * 读不了的图不在这里报错：buildHitMask 会把它们记下来，按矩形算。
+ */
+export async function preloadHitImages(scope: ParentNode): Promise<void> {
+  const urls = new Set<string>();
+  for (const element of scope.querySelectorAll<HTMLElement>("[data-hit]")) {
+    const source = imageUrl(getComputedStyle(element).borderImageSource);
+    if (source) urls.add(source);
+  }
+  await Promise.all([...urls].map((url) => loadImageAlpha(url).catch(() => null)));
+}
+
+/** 按 scope 里 data-hit 和 data-hit-always 元素现在的布局画掩码。轮廓图要先 preloadHitImages，没读进来的按矩形算 */
+export function buildHitMask(scope: ParentNode, width: number, height: number, threshold: number): HitMasks {
   const regions = new Uint8Array(width * height);
   const brokenImages: string[] = [];
 
   for (const element of scope.querySelectorAll<HTMLElement>("[data-hit]")) {
     const style = getComputedStyle(element);
     const source = imageUrl(style.borderImageSource);
-    if (!source) {
-      paintBox(regions, element, style, width, height);
+    const image = source ? loaded.get(source) : undefined;
+    if (source && image) {
+      paintImage(regions, element, style, image, width, height, threshold);
       continue;
     }
-    try {
-      await paintImage(regions, element, style, source, width, height, threshold);
-    } catch (error) {
-      // 图片读不了也不能让这块区域点不了，退回到按矩形算
-      brokenImages.push(source);
-      paintBox(regions, element, style, width, height);
-    }
+    // 没有轮廓图，或者图读不了：按矩形算。读不了的记下来，皮肤体检会报给作者
+    if (source) brokenImages.push(source);
+    paintBox(regions, element, style, width, height);
   }
 
   const mask = regions.slice();
@@ -76,6 +92,11 @@ export function imageUrl(source: string): string | null {
   return match ? match[2] : null;
 }
 
+/** 已经读进来的图片的 alpha（经 loadImageAlpha 读过）。没读过、读不了的都是 null */
+export function loadedAlpha(url: string): ImageData | null {
+  return loaded.get(url) ?? null;
+}
+
 /** 读一张图片每个像素的 alpha。图片读不了就抛出异常 */
 export function loadImageAlpha(url: string): Promise<ImageData> {
   let pending = imageCache.get(url);
@@ -90,9 +111,14 @@ export function loadImageAlpha(url: string): Promise<ImageData> {
       const context = canvas.getContext("2d", { willReadFrequently: true });
       if (!context) throw new Error("拿不到 2D 画布上下文");
       context.drawImage(image, 0, 0);
-      return context.getImageData(0, 0, canvas.width, canvas.height);
+      const data = context.getImageData(0, 0, canvas.width, canvas.height);
+      loaded.set(url, data);
+      return data;
     })();
-    pending.catch(() => imageCache.delete(url));
+    pending.catch(() => {
+      imageCache.delete(url);
+      loaded.delete(url);
+    });
     imageCache.set(url, pending);
   }
   return pending;
@@ -147,11 +173,10 @@ export function toImagePixel(position: number, size: number, leadBand: number, t
   return Math.floor(imageSize - trailSlice + (trailBand > 0 ? ((position - (size - trailBand)) / trailBand) * trailSlice : 0));
 }
 
-async function paintImage(mask: Uint8Array, element: HTMLElement, style: CSSStyleDeclaration, url: string, width: number, height: number, threshold: number): Promise<void> {
+function paintImage(mask: Uint8Array, element: HTMLElement, style: CSSStyleDeclaration, image: ImageData, width: number, height: number, threshold: number): void {
   const rect = element.getBoundingClientRect();
   if (rect.width <= 0 || rect.height <= 0) return;
 
-  const image = await loadImageAlpha(url);
   const slice = slices(style.borderImageSlice, image);
   const band = bands(style.borderImageWidth, slice, rect);
   const limit = threshold * 255;

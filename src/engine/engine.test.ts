@@ -52,20 +52,31 @@ function serve(files: Record<string, string>) {
 
 /**
  * 假的 bridge：每次调用记一行，方便断言“引擎让 Rust 做了什么”。
- * external 是 Rust 那边手上的外部皮肤：皮肤名 -> 文件（内容是 base64）
+ * external 是 Rust 那边手上的外部皮肤：皮肤名 -> 文件（内容是 base64）。
+ * onCall 在每次调用之后调一下：想在“引擎正和 Rust 说话的那一刻”看一眼页面，用得上
  */
-function fakeBridge(config: LauncherConfig, external: Record<string, SkinFiles["files"]> = {}, devSkin: string | null = null) {
+function fakeBridge(
+  config: LauncherConfig,
+  external: Record<string, SkinFiles["files"]> = {},
+  devSkin: string | null = null,
+  onCall?: (call: string) => void,
+) {
   const calls: string[] = [];
-  const handlers: { show: (_at: number) => void; hide: () => void; skinChanged: (_name: string) => void } = {
+  const record = (call: string): void => {
+    calls.push(call);
+    onCall?.(call);
+  };
+  const handlers: { show: (_at: number) => void; leave: () => void; hide: () => void; skinChanged: (_name: string) => void } = {
     show: () => {},
+    leave: () => {},
     hide: () => {},
-       skinChanged: () => {},
+    skinChanged: () => {},
   };
   const bridge: Bridge = {
     log: async (message) => void calls.push(`log: ${message}`),
     getHotkey: async () => "Alt+Space",
     getConfig: async () => config,
-    setSkin: async (name) => void calls.push(`setSkin: ${name}`),
+    setSkin: async (name) => record(`setSkin: ${name}`),
     skinDev: async () => devSkin,
     listExternalSkins: async () => Object.keys(external).map((name) => ({ name, dir: `/skins/${name}` })),
     readExternalSkinManifest: async (name) => {
@@ -77,16 +88,22 @@ function fakeBridge(config: LauncherConfig, external: Record<string, SkinFiles["
       if (!external[name]) throw new Error(`外部皮肤里没有 ${name}`);
       return { name, dir: `/skins/${name}`, files: external[name] };
     },
-    setPanelPlacement: async ({ placement, topRatio }) => void calls.push(`setPanelPlacement: ${placement} ${topRatio}`),
-    setPanelSize: async (width, height) => void calls.push(`setPanelSize: ${width}x${height}`),
-    centerPanel: async () => void calls.push("centerPanel"),
-    setHitMask: async (width, height) => void calls.push(`setHitMask: ${width}x${height}`),
-    hide: async () => void calls.push("hide"),
-    openUrl: async (url) => void calls.push(`openUrl: ${url}`),
-    copyText: async (text) => void calls.push(`copyText: ${text}`),
-    quit: async () => void calls.push("quit"),
+    setPanelPlacement: async ({ placement, topRatio }) => record(`setPanelPlacement: ${placement} ${topRatio}`),
+    setPanelTransitions: async (leave) => record(`setPanelTransitions: ${leave}`),
+    setPanelSize: async (width, height) => record(`setPanelSize: ${width}x${height}`),
+    centerPanel: async () => record("centerPanel"),
+    setHitMask: async (width, height) => record(`setHitMask: ${width}x${height}`),
+    hide: async () => record("hide"),
+    finishHide: async () => record("finishHide"),
+    openUrl: async (url) => record(`openUrl: ${url}`),
+    copyText: async (text) => record(`copyText: ${text}`),
+    quit: async () => record("quit"),
     onShow: async (handler) => {
       handlers.show = handler;
+      return () => {};
+    },
+    onLeave: async (handler) => {
+      handlers.leave = handler;
       return () => {};
     },
     onHide: async (handler) => {
@@ -102,6 +119,9 @@ function fakeBridge(config: LauncherConfig, external: Record<string, SkinFiles["
     bridge,
     calls,
     show: () => handlers.show(Date.now()),
+    /** Rust 那边开始收面板了，留给前端放离场动画 */
+    leave: () => handlers.leave(),
+    /** Rust 那边窗口已经藏起来了 */
     hide: () => handlers.hide(),
     /** Rust 那边发现一套皮肤的文件被改了 */
     skinChanged: (name: string) => handlers.skinChanged(name),
@@ -120,11 +140,12 @@ async function start(
   files: Record<string, string> = skin("demo"),
   external: Record<string, SkinFiles["files"]> = {},
   devSkin: string | null = null,
+  onCall?: (call: string) => void,
 ) {
   serve({ ...skin("default"), ...files, ...skin("wide", { width: 640 }) });
   container = document.createElement("div");
   document.body.append(container);
-  const fake = fakeBridge(config, external, devSkin);
+  const fake = fakeBridge(config, external, devSkin, onCall);
   engine = createEngine({ container, bridge: fake.bridge });
   await engine.start();
   await flush();
@@ -419,6 +440,19 @@ describe("engine", () => {
     });
   });
 
+  it("launcher.focus()：皮肤里点了别的按钮之后，焦点回到搜索框", async () => {
+    const fake = await start();
+    fake.show();
+    await nextTick();
+    const button = document.createElement("button");
+    document.body.append(button);
+    button.focus();
+    expect(document.activeElement).toBe(button);
+
+    current().launcher.focus();
+    expect(document.activeElement).toBe(input());
+  });
+
   it("resultLimit：皮肤可以少列几条", async () => {
     const few = { ...MANIFEST, name: "few", title: "few", window: MANIFEST.window, resultLimit: 2 };
     await start({ skin: "few" }, skin("few", { manifest: few }));
@@ -517,6 +551,16 @@ describe("engine", () => {
       expect(strip()).toBe("");
     });
 
+    it("问题改好了：日志里说一声都没有了", async () => {
+      const fake = await start({ skin: "demo" }, skin("demo", { template: UNCLOSED }), {}, "demo");
+      expect(fake.calls.some((call) => call.startsWith("log: 皮肤问题 [warning]"))).toBe(true);
+
+      serve({ ...skin("default"), ...skin("demo"), ...skin("wide", { width: 640 }) });
+      fake.skinChanged("demo");
+      await flush();
+      expect(fake.calls).toContain("log: 皮肤问题：都没有了");
+    });
+
     it("问题没变就不重复打日志", async () => {
       const fake = await start({ skin: "demo" }, skin("demo", { template: UNCLOSED }));
       const before = fake.calls.filter((call) => call.startsWith("log: 皮肤问题")).length;
@@ -525,6 +569,191 @@ describe("engine", () => {
       type("skin");
       await nextTick();
       expect(fake.calls.filter((call) => call.startsWith("log: 皮肤问题")).length).toBe(before);
+    });
+  });
+
+  describe("出入场动画", () => {
+    const root = (): HTMLElement => {
+      const element = container.firstElementChild;
+      if (!element) throw new Error("皮肤没有挂上");
+      return element as HTMLElement;
+    };
+    /** bridge 的哪个方法被调了几次（按记下来的那一行的开头算） */
+    const count = (fake: { calls: string[] }, call: string) => fake.calls.filter((one) => one.startsWith(call)).length;
+    /** 一套 demo 皮肤，出入场的预算是给定的 */
+    const budget = (enter: number, leave: number) =>
+      skin("demo", { manifest: { ...MANIFEST, name: "demo", title: "demo", window: MANIFEST.window, transitions: { enter, leave } } });
+    /** 出入场的时间预算交给皮肤的两个变量 */
+    it("引擎把预算写成 --launcher-enter / --launcher-leave，换肤时跟着换", async () => {
+      await start({ skin: "demo" }, budget(120, 80));
+      expect(container.style.getPropertyValue("--launcher-enter")).toBe("120ms");
+      expect(container.style.getPropertyValue("--launcher-leave")).toBe("80ms");
+      expect(current().launcher.visible).toBe(false);
+
+      await current().useSkin("wide");
+      expect(container.style.getPropertyValue("--launcher-enter")).toBe("0ms");
+      expect(container.style.getPropertyValue("--launcher-leave")).toBe("0ms");
+    });
+
+    it("面板藏着的时候量布局：先把皮肤摆到完全显示的样子、关掉动画，量完改回去", async () => {
+      const visibleWhileMeasuring: boolean[] = [];
+      const frozenWhileMeasuring: boolean[] = [];
+      await start({ skin: "demo" }, skin("demo"), {}, null, (call) => {
+        if (!call.startsWith("setHitMask") && !call.startsWith("setPanelSize")) return;
+        visibleWhileMeasuring.push(root().hasAttribute("data-visible"));
+        frozenWhileMeasuring.push(styles().some((css) => css.includes("transition: none !important")));
+      });
+      // 量和 Rust 说话的那一刻：皮肤是显示着的样子，动画是关着的
+      expect(visibleWhileMeasuring.length).toBeGreaterThan(0);
+      expect(visibleWhileMeasuring.every(Boolean)).toBe(true);
+      expect(frozenWhileMeasuring.every(Boolean)).toBe(true);
+      // 量完之后面板还是藏着的：皮肤回到入场动画的起点，关动画用的那条样式拿走了
+      expect(root().hasAttribute("data-visible")).toBe(false);
+      expect(styles().some((css) => css.includes("!important"))).toBe(false);
+    });
+
+    it("面板显示着的时候量布局：不动皮肤，直接量", async () => {
+      const touched: boolean[] = [];
+      const fake = await start({ skin: "demo" }, skin("demo"), {}, null, (call) => {
+        if (call.startsWith("setHitMask")) touched.push(styles().some((css) => css.includes("!important")));
+      });
+      fake.show();
+      await nextTick();
+      touched.length = 0;
+      await current().relayout();
+      expect(touched.length).toBeGreaterThan(0);
+      expect(touched.every((one) => !one)).toBe(true);
+    });
+
+    it("入场动画放完之前量的布局不算数，放完自己再量一次", async () => {
+      const fake = await start({ skin: "demo" }, budget(60, 0));
+      fake.show();
+      await nextTick();
+      await current().relayout();
+      const before = count(fake, "setHitMask");
+      await vi.waitFor(() => expect(count(fake, "setHitMask")).toBe(before + 1));
+    });
+
+    it("皮肤有离场预算：预算交给 Rust；开始收起时皮肤回到起点，预算用完才让 Rust 收起窗口", async () => {
+      const fake = await start({ skin: "demo" }, budget(0, 80));
+      expect(fake.calls).toContain("setPanelTransitions: 80");
+      fake.show();
+      await nextTick();
+      type("12*34");
+      await nextTick();
+
+      fake.leave();
+      await nextTick();
+      expect(current().launcher.visible).toBe(false);
+      expect(root().hasAttribute("data-visible")).toBe(false);
+      // 动画还在放：窗口还在，输入不清
+      expect(fake.calls).not.toContain("finishHide");
+      expect(current().launcher.query).toBe("12*34");
+
+      await vi.waitFor(() => expect(fake.calls).toContain("finishHide"));
+      expect(fake.calls).not.toContain("hide");
+
+      // Rust 把窗口藏起来了：这时才清输入
+      fake.hide();
+      await vi.waitFor(() => expect(current().launcher.query).toBe(""));
+    });
+
+    it("离场动画放到一半又唤出：不收了，面板回到显示", async () => {
+      const fake = await start({ skin: "demo" }, budget(0, 80));
+      fake.show();
+      await nextTick();
+      fake.leave();
+      await nextTick();
+      fake.show();
+      await nextTick();
+      expect(current().launcher.visible).toBe(true);
+      expect(root().hasAttribute("data-visible")).toBe(true);
+      await new Promise((resolve) => setTimeout(resolve, 120));
+      expect(fake.calls).not.toContain("finishHide");
+    });
+
+    describe("离场的结论", () => {
+      /** 假装页面上有这些动画在放。happy-dom 没有动画，引擎靠 document.getAnimations 看皮肤动没动 */
+      function animations(list: Array<{ playState: string; startTime: number | null; effect?: { target?: Element | null } }>): void {
+        Object.defineProperty(document, "getAnimations", { value: () => list, configurable: true, writable: true });
+      }
+      const warned = (fake: { calls: string[] }, words: string) => fake.calls.some((call) => call.startsWith("log: 皮肤问题") && call.includes(words));
+      afterEach(() => {
+        delete (document as { getAnimations?: unknown }).getAnimations;
+      });
+
+      it("预算用完时动画还在放：没收完就收起了", async () => {
+        animations([{ playState: "running", startTime: Number.MAX_SAFE_INTEGER }]);
+        const fake = await start({ skin: "demo" }, budget(0, 40));
+        fake.show();
+        await nextTick();
+        fake.leave();
+        await vi.waitFor(() => expect(fake.calls).toContain("finishHide"));
+        fake.hide();
+        await vi.waitFor(() => expect(warned(fake, "离场动画没放完面板就收起了：transitions.leave 是 40 毫秒")).toBe(true));
+      });
+
+      it("预算大于 0，皮肤却什么都不放：面板原地停到预算用完", async () => {
+        animations([]);
+        const fake = await start({ skin: "demo" }, budget(0, 40));
+        fake.show();
+        await nextTick();
+        fake.leave();
+        await vi.waitFor(() => expect(fake.calls).toContain("finishHide"));
+        fake.hide();
+        await vi.waitFor(() => expect(warned(fake, "transitions.leave 是 40 毫秒，但皮肤没有离场动画")).toBe(true));
+      });
+
+      it("预算是 0，皮肤却有离场动画：面板直接消失，动画放不出来", async () => {
+        animations([]);
+        const fake = await start();
+        fake.show();
+        await nextTick();
+        fake.hide();
+        // 窗口开始收起之后，皮肤的根元素上冒出一个过渡
+        animations([{ playState: "running", startTime: performance.now(), effect: { target: root() } }]);
+        await vi.waitFor(() => expect(warned(fake, "皮肤有离场动画，但 transitions.leave 是 0")).toBe(true));
+      });
+
+      it("别的元素上的过渡不算：收起时搜索框正好失焦，它上面的过渡不是离场动画", async () => {
+        animations([]);
+        const fake = await start();
+        fake.show();
+        await nextTick();
+        fake.hide();
+        animations([{ playState: "running", startTime: performance.now(), effect: { target: input() } }]);
+        await flush();
+        await flush();
+        expect(fake.calls.filter((call) => call.startsWith("log: 皮肤问题"))).toHaveLength(0);
+      });
+
+      it("皮肤上常驻的装饰动画不算离场动画", async () => {
+        const fake = await start();
+        fake.show();
+        await nextTick();
+        // 早就开始放的呼吸灯
+        animations([{ playState: "running", startTime: 0 }]);
+        fake.hide();
+        await flush();
+        await flush();
+        expect(fake.calls.filter((call) => call.startsWith("log: 皮肤问题"))).toHaveLength(0);
+      });
+
+      it("结论没变就不重复报", async () => {
+        animations([]);
+        const fake = await start({ skin: "demo" }, budget(0, 40));
+        fake.show();
+        await nextTick();
+        for (let round = 0; round < 2; round++) {
+          fake.leave();
+          await vi.waitFor(() => expect(count(fake, "finishHide")).toBe(round + 1));
+          fake.hide();
+          await flush();
+          fake.show();
+          await nextTick();
+        }
+        expect(fake.calls.filter((call) => call.includes("但皮肤没有离场动画"))).toHaveLength(1);
+      });
     });
   });
 

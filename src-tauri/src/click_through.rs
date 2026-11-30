@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use tauri::{AppHandle, Manager, State};
 
-use super::log_line;
+use super::{log_line, panel::PanelState};
 
 /// 命中掩码：窗口里每个逻辑像素是不是“实体”。1 表示点击由面板接收，0 表示穿透
 struct HitMask {
@@ -61,6 +61,7 @@ pub fn set_hit_mask(
 pub fn spawn_watcher(app: AppHandle) {
     std::thread::spawn(move || {
         let state = app.state::<Mutex<HitState>>();
+        let panel_state = app.state::<Mutex<PanelState>>();
         let mut last = None;
         let mut ignoring = false;
 
@@ -86,6 +87,12 @@ pub fn spawn_watcher(app: AppHandle) {
             let x = (cursor.x - f64::from(origin.x)) / scale;
             let y = (cursor.y - f64::from(origin.y)) / scale;
 
+            // 离场动画期间一律穿透：面板已经在走了，别再吃掉点击
+            let leaving = match panel_state.lock() {
+                Ok(state) => state.leaving,
+                Err(_) => true,
+            };
+
             let (version, solid) = {
                 let state = state.lock().unwrap();
                 let solid = match &state.mask {
@@ -100,13 +107,13 @@ pub fn spawn_watcher(app: AppHandle) {
                 };
                 (state.version, solid)
             };
-            // 光标没动、掩码也没换，就不用重新判断
-            if last == Some((x, y, version)) {
+            // 光标没动、掩码也没换、离场也没开始或结束，就不用重新判断
+            if last == Some((x, y, version, leaving)) {
                 continue;
             }
-            last = Some((x, y, version));
+            last = Some((x, y, version, leaving));
 
-            let should_ignore = !solid;
+            let should_ignore = leaving || !solid;
             if should_ignore != ignoring {
                 ignoring = should_ignore;
                 if let Err(error) = panel.set_ignore_cursor_events(ignoring) {

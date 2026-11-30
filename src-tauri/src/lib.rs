@@ -1,6 +1,6 @@
 //! iAm 的原生侧。前端负责皮肤和搜索，这里负责和系统打交道：
 //!   - 全局快捷键唤出 / 隐藏面板，并把它摆到光标所在的显示器上
-//!   - 面板失焦时隐藏
+//!   - 面板失焦时收起。皮肤的离场动画有时间预算时，等前端放完动画再收
 //!   - 点击穿透：光标在轮廓之外时让窗口忽略鼠标事件
 //!   - 打开链接、写剪贴板、读写配置
 
@@ -69,9 +69,16 @@ fn center_panel(window: tauri::WebviewWindow) {
     }
 }
 
+/// 前端要收起面板（按了 Esc、执行完一个动作）。皮肤的离场动画有时间预算的话，面板要等动画放完才真的收起
 #[tauri::command]
 fn hide_panel(app: tauri::AppHandle) {
-    panel::hide(&app, "前端请求");
+    panel::request_hide(&app, "前端请求");
+}
+
+/// 前端放完了离场动画，现在收起
+#[tauri::command]
+fn finish_hide(app: tauri::AppHandle) {
+    panel::hide(&app, "离场动画放完");
 }
 
 #[tauri::command]
@@ -115,7 +122,7 @@ pub fn run() {
                 .build(),
         )
         .manage(Mutex::new(click_through::HitState::default()))
-        .manage(Mutex::new(panel::PlacementRule::default()))
+        .manage(Mutex::new(panel::PanelState::default()))
         .invoke_handler(tauri::generate_handler![
             log,
             get_hotkey,
@@ -128,8 +135,10 @@ pub fn run() {
             skin_dev,
             set_panel_size,
             panel::set_panel_placement,
+            panel::set_panel_transitions,
             center_panel,
             hide_panel,
+            finish_hide,
             open_url,
             copy_text,
             quit,

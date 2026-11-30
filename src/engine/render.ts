@@ -38,6 +38,9 @@ export function mountSkin(skin: Skin, host: SkinHost): SkinView {
   const width = `${skin.manifest.window.width}px`;
   host.container.style.setProperty("--launcher-width", width);
   document.documentElement.style.setProperty("--launcher-width", width);
+  // 出入场动画的时间预算也交给皮肤：transition-duration 写 var(--launcher-enter)，时间就只在清单里写一处
+  host.container.style.setProperty("--launcher-enter", `${skin.manifest.transitions.enter}ms`);
+  host.container.style.setProperty("--launcher-leave", `${skin.manifest.transitions.leave}ms`);
 
   let app: App | null = null;
   const unmount = (): void => {
